@@ -1,0 +1,3 @@
+$case_sensitive off
+$case_sensitive on
+return 'abc' like 'A%'

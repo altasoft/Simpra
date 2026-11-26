@@ -1,0 +1,3 @@
+let l = [1, 2, 3]
+l -= 2
+return length(l) * 10 + l[2]

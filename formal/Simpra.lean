@@ -22,3 +22,5 @@ import Simpra.Cost
 import Simpra.Theorems.Resources
 import Simpra.Theorems.Capability
 import Simpra.Counterexamples
+import Simpra.Conformance
+import Simpra.ConformanceCheck

@@ -1,0 +1,1 @@
+not (Transfer.Customer.Name has value) and not (Transfer.Customer.Name in ['x'])
