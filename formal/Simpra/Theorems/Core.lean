@@ -233,8 +233,9 @@ theorem G15_listIndexErrors (rf : Option Ref) (ix : Option Dec) (miss : Value) (
     · split at he <;> cases he
 
 /-- **G15 (list read, out of range).** An index outside `1..length` (after the `- 1`) reads as
-the missing value `miss` of the element's static type (under `run`, `staticMissing` is
-`Ty.missing` of the static type, see `staticMissing_eq`). -/
+the missing value `miss` of the element's static type (under `run`, `staticNullRead` of a list
+read is `Ty.missing` of the element type, see `staticNullRead_list_eq`; also for a .NET
+value-type list such as `List<decimal>`, C# spike Task 7b). -/
 theorem G15_listIndexOutOfRange (rf : Option Ref) (ix : Option Dec) (miss : Value) (st : State) (i : Dec)
     (hi : ((numD ix).sub 1).checked = .ok i)
     (hout : ¬ ((Dec.cmp i 0 != .lt && Dec.cmp i (Dec.ofNat (st.elems rf).length) == .lt) = true))
@@ -244,7 +245,8 @@ theorem G15_listIndexOutOfRange (rf : Option Ref) (ix : Option Dec) (miss : Valu
   rfl
 
 /-- **G15 (dictionary read).** A dictionary read with a present key never fails: a missing key
-reads as `miss`, the static value type's missing value. A null dictionary reads as `miss`. -/
+reads as `miss`, and a null dictionary reads as `miss`. `miss` is the value of a read with no
+underlying value (`staticNullRead`); its value is `G15_dictRead_value`. -/
 theorem G15_dictRead (o : ObjId) (k : String) (miss : Value) (st : State) :
     (∃ v st', indexRead (.obj (some o)) (.str (some k)) miss st = .ok (v, st')) ∧
     (∀ iv, indexRead (.obj none) iv miss st = .ok (miss, st)) := by
@@ -254,6 +256,26 @@ theorem G15_dictRead (o : ObjId) (k : String) (miss : Value) (st : State) :
     · exact ⟨_, _, rfl⟩
     · exact ⟨_, _, rfl⟩
   · cases iv <;> rfl
+
+/-- **G15 (dictionary read, value).** Restated in Task 7b to match C#
+(`ErrorWhitelistTests.Finding_G15_MissingKeyOfValueTypeDictionary_IsPresentDefault`). Under the
+static typing in the state, a read `e[i]` of a dictionary `e : dict v vt` that finds no value
+(a null dictionary, or a present string key that is not in it) evaluates to `v.nullRead vt`:
+the **present** `default(V)` (0, false, `DateTime.MinValue`) when `V` is a non-nullable .NET
+value type (`vt = true`, e.g. `Dictionary<string, decimal>`), and the missing value of `v`
+otherwise (`Dictionary<string, string>`, `Dictionary<string, decimal?>`). It is never an error. -/
+theorem G15_dictRead_value (h : Host) (e i : Expr) (st st1 st2 : State) (dv iv : Value) (v : Ty)
+    (vt : Bool) (he : evalExpr h e st = .ok (dv, st1)) (hi : evalExpr h i st1 = .ok (iv, st2))
+    (hty : tcExpr h st2.schema st2.tys e = .ok (.dict v vt))
+    (hnone : dv = .obj none ∨
+      ∃ o k, dv = .obj (some o) ∧ iv = .str (some k) ∧ st2.heap.objs o k = none) :
+    evalExpr h (.index e i) st = .ok (v.nullRead vt, st2) := by
+  have hm : staticNullRead h (.index e i) st2 = v.nullRead vt := by
+    simp [staticNullRead, staticTy, hty]
+  simp only [evalExpr, he, hi, Except.ok_bind', hm]
+  rcases hnone with rfl | ⟨o, k, rfl, rfl, hk⟩
+  · cases iv <;> rfl
+  · simp [indexRead, hk, ret]
 
 /-- **G15 finding (dictionary read, null key).** `D[k]` with a missing (null) string key throws
 `ArgumentNullException` from `TryGetValue` at run time. -/
@@ -285,20 +307,45 @@ theorem G15_substringErrors (s : String) (i n : Dec) (e : Err)
 
 /-! ## G16: no null references -/
 
-/-- **G16 (member read through null).** If the object expression evaluates to a null object,
-the member read `e.p` evaluates to the missing value of the member's static type
-(`staticMissing`), never an error. -/
+/-- **G16 (member read through null).** Restated in Task 7b to match C#
+(`ErrorWhitelistTests.Finding_G16_NullParentValueTypeMember_IsPresentDefault`). If the object
+expression evaluates to a null object, the member read `e.p` never fails. Under the static
+typing in the state (`e : obj c`, `c.p : t`) it evaluates to `t.nullRead (valueType c p)`: the
+**present** `default(T)` (0, false, `DateTime.MinValue`) when the property's .NET type is a
+non-nullable value type (`decimal`, `int`, `bool`, `DateTime`), and the missing value of `t`
+otherwise (`decimal?`, `string`, lists, classes). Without static typing (`evalProgram`) the
+value is the untyped `.obj none`. -/
 theorem G16_memberOfNull (h : Host) (e : Expr) (p : String) (st st1 : State)
     (he : evalExpr h e st = .ok (.obj none, st1)) :
-    evalExpr h (.member e p) st = .ok (staticMissing h (.member e p) st1, st1) := by
-  simp only [evalExpr, he, Except.ok_bind']
-  rfl
+    evalExpr h (.member e p) st = .ok (staticNullRead h (.member e p) st1, st1) ∧
+    ∀ c t, tcExpr h st1.schema st1.tys e = .ok (.obj c) → st1.schema.props c p = some t →
+      staticNullRead h (.member e p) st1 = t.nullRead (st1.schema.valueType c p) := by
+  refine ⟨?_, fun c t hty hp => ?_⟩
+  · simp only [evalExpr, he, Except.ok_bind']
+    rfl
+  · simp [staticNullRead, staticTy, hty, hp]
 
-/-- Under `run`'s static typing, the missing value of a member read is typed: it is
-`Ty.missing` of the member's static type. -/
-theorem staticMissing_typed (h : Host) (e : Expr) (st : State) (t : Ty)
-    (ht : tcExpr h st.schema st.tys e = .ok t) : staticMissing h e st = t.missing := by
-  simp [staticMissing, staticTy, ht]
+/-- `has value` of a read with no underlying value of a number, `SimpraBool` or date: true
+exactly for a non-nullable .NET value type. -/
+theorem Ty.nullRead_hasValue (vt : Bool) (t : Ty) (ht : t = .num ∨ t = .bool ∨ t = .date) :
+    (t.nullRead vt).hasValue = vt := by
+  rcases ht with rfl | rfl | rfl <;> cases vt <;> rfl
+
+/-- **G16 (`has value` through null).** For a number, bool or date property `c.p` read through
+a null object, `has value` is true exactly when the property's .NET type is a non-nullable
+value type (C#: `Transfer.Amount has value` with `Transfer` null is true for a `decimal`, false
+for a `decimal?`). -/
+theorem G16_memberOfNull_hasValue (h : Host) (e : Expr) (p c : String) (t : Ty) (st st1 : State)
+    (he : evalExpr h e st = .ok (.obj none, st1))
+    (hty : tcExpr h st1.schema st1.tys e = .ok (.obj c)) (hp : st1.schema.props c p = some t)
+    (hs : t = .num ∨ t = .bool ∨ t = .date) :
+    evalExpr h (.hasValue (.member e p)) st = .ok (.bool (some (st1.schema.valueType c p)), st1) := by
+  obtain ⟨hm, hv⟩ := G16_memberOfNull h e p st st1 he
+  have hval := hv c t hty hp
+  rw [evalExpr, hm, Except.ok_bind', hval]
+  dsimp only
+  rw [Ty.nullRead_hasValue _ _ hs]
+  rfl
 
 /-- **G16 finding (member write through null).** Writing a member of a null object
 (`NullChild.Name = 'x'`, model writes enabled) throws `NullReferenceException` at run time: the

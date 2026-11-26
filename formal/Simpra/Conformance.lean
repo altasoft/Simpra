@@ -23,8 +23,9 @@ open Simpra
 
 /-- `TestModelFactory.GetTestModel()`: object 0 is the `TestModel`, object 1 its `Transfer`
 (`Amount = 100`, `Currency = "USD"`, `Customer = null`), object 2 its `Customer`
-(`Id = 1`, `Status = 1`). List 0 is `Values = [1, 2, 3]`. Defaults: `Ccy = "GEL"`,
-`Nint1 = null`, `Nint2 = 20`, `Remittance = "Test"`. -/
+(`Id = 1`, `Status = 1`), object 3 its `Rates` dictionary (`["USD"] = 2.5`). List 0 is
+`Values = [1, 2, 3]`. Defaults: `Ccy = "GEL"`, `Nint1 = null`, `Nint2 = 20`,
+`Remittance = "Test"`, `Rates = { ["USD"] = 2.5 }`. -/
 def Heap.corpus : Heap where
   lists := fun r => if r = 0 then [.num (some 1), .num (some 2), .num (some 3)] else []
   objs := fun o p =>
@@ -36,6 +37,7 @@ def Heap.corpus : Heap where
       else if p = "Nint2" then some (.num (some 20))
       else if p = "Transfer" then some (.obj (some 1))
       else if p = "Customer" then some (.obj (some 2))
+      else if p = "Rates" then some (.obj (some 3))
       else none
     else if o = 1 then
       if p = "Amount" then some (.num (some 100))
@@ -46,11 +48,16 @@ def Heap.corpus : Heap where
       if p = "Id" then some (.num (some 1))
       else if p = "Status" then some (.num (some 1))
       else none
+    else if o = 3 then
+      if p = "USD" then some (.num (some (Dec.ofFrac 5 2)))
+      else none
     else none
   next := 1
 
 /-- The static types of `Heap.corpus` (TestModel.cs, Transfer.cs, Customer.cs). `Values` is
-`IEnumerable<short>`, read as a list of numbers; `Nint1`/`Nint2` are `int?`/`short`. -/
+`IEnumerable<short>`, read as a list of numbers; `Nint1`/`Nint2` are `int?`/`short`; `Rates` is
+`Dictionary<string, decimal>`. The non-nullable .NET value types (`valueType`) are `Nint2`
+(`short`), `Transfer.Amount` (`decimal`), `Customer.Id`/`Status` and `Customer2.Id` (`int`). -/
 def Schema.corpus : Schema where
   root := "TestModel"
   props := fun c p =>
@@ -60,6 +67,7 @@ def Schema.corpus : Schema where
       else if p = "Nint1" || p = "Nint2" then some .num
       else if p = "Transfer" then some (.obj "Transfer")
       else if p = "Customer" then some (.obj "Customer")
+      else if p = "Rates" then some (.dict .num true)
       else none
     else if c = "Transfer" then
       if p = "Amount" then some .num
@@ -71,6 +79,9 @@ def Schema.corpus : Schema where
     else if c = "Customer2" then
       if p = "Id" then some .num else if p = "Name" then some .str else none
     else none
+  valueType := fun c p =>
+    (c = "TestModel" && p = "Nint2") || (c = "Transfer" && p = "Amount") ||
+    (c = "Customer" && (p = "Id" || p = "Status")) || (c = "Customer2" && p = "Id")
 
 /-- Default options of `Simpra.Execute` with `null` options: case sensitive, `Immutable`. -/
 def opts : Opts := { caseSensitive := true, mutability := .immutable }
@@ -223,6 +234,14 @@ def corpus : List Entry := [
   -- Transfer.Customer is null
   ⟨"null_object_member", .expr (.and (.unary .not (.hasValue (mem (mem (v "Transfer") "Customer") "Name")))
       (.unary .not (bin .in_ (mem (mem (v "Transfer") "Customer") "Name") (strs ["x"])))), .bool true⟩,
+  -- Task 7b: `Customer2.Id` is a non-nullable `int`; through the null `Transfer.Customer` it reads
+  -- as a present 0, while the `string` `Name` is missing
+  ⟨"null_object_value_member", .expr (.and (.hasValue (mem (mem (v "Transfer") "Customer") "Id"))
+      (.unary .not (.hasValue (mem (mem (v "Transfer") "Customer") "Name")))), .bool true⟩,
+  -- Task 7b: `Rates` is a `Dictionary<string, decimal>`; a missing key reads as a present 0
+  ⟨"value_dict_missing_key", .expr (.index (v "Rates") (.str "zz")), .num 0⟩,
+  ⟨"value_dict_key", .expr (bin .add (.index (v "Rates") (.str "USD")) (.index (v "Rates") (.str "zz"))),
+    .num (Dec.ofFrac 5 2)⟩,
   -- length('abc') + sum(Values) + abs(-2) + round(2.5) + round(1.235, 2) = 3 + 6 + 2 + 2 + 1.24
   ⟨"builtins", .expr (bin .add (bin .add (bin .add (bin .add (call "length" [.str "abc"]) (call "sum" [v "Values"]))
       (call "abs" [.unary .neg (n 2)])) (call "round" [.num (Dec.ofFrac 5 2)]))
@@ -269,7 +288,7 @@ def mismatches : List String :=
   (corpus.filter fun e => !e.expect.matches (observe (go e.prog))).map (·.file)
 
 #guard mismatches == []
-#guard corpus.length == 58
+#guard corpus.length == 61
 
 -- Spot checks, one per kind of result.
 #guard observe (go (.expr (bin .add (n 1) (n 2)))) matches some (.num _)

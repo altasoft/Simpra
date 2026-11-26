@@ -110,9 +110,24 @@ def AP (c : Ctx) (lt : LT) (st : State) (T : Ty) (r : Option Value × State) : P
   ∃ lt', LtExt lt lt' ∧ Inv c lt' r.2 ∧ (∀ v, r.1 = some v → VT c.kind lt' T v) ∧
     r.2.env = st.env ∧ r.2.opts = st.opts
 
-theorem staticMissing_eq {c : Ctx} {lt st e t} (h : Inv c lt st)
-    (ht : tcExpr c.h c.S c.tys e = .ok t) : staticMissing c.h e st = t.missing := by
-  simp [staticMissing, staticTy, h.schema, h.tys, ht]
+/-- Under `run`'s typing, a member read through a null object gives `t.nullRead` of the
+property's type and .NET nullability. -/
+theorem staticNullRead_member_eq {c : Ctx} {lt st e p cl t} (h : Inv c lt st)
+    (he : tcExpr c.h c.S c.tys e = .ok (.obj cl)) (hp : c.S.props cl p = some t) :
+    staticNullRead c.h (.member e p) st = t.nullRead (c.S.valueType cl p) := by
+  simp [staticNullRead, staticTy, h.schema, h.tys, he, hp]
+
+/-- Under `run`'s typing, a dictionary read with no value gives `v.nullRead vt`. -/
+theorem staticNullRead_dict_eq {c : Ctx} {lt st e i v vt} (h : Inv c lt st)
+    (he : tcExpr c.h c.S c.tys e = .ok (.dict v vt)) :
+    staticNullRead c.h (.index e i) st = v.nullRead vt := by
+  simp [staticNullRead, staticTy, h.schema, h.tys, he]
+
+/-- Under `run`'s typing, an out-of-range list read gives the element type's missing value. -/
+theorem staticNullRead_list_eq {c : Ctx} {lt st e i u} (h : Inv c lt st)
+    (he : tcExpr c.h c.S c.tys e = .ok (.list u)) :
+    staticNullRead c.h (.index e i) st = u.missing := by
+  simp [staticNullRead, staticTy, h.schema, h.tys, he]
 
 mutual
 
@@ -187,7 +202,6 @@ theorem evalExpr_sound (c : Ctx) (hc : CtxOk c) : ∀ (e : Expr) (st : State) (l
         exact callFn_host hc h1 hs
       · cases hf
   | .member e p, st, lt, t, h, htc => by
-    have htc0 := htc
     simp only [tcExpr] at htc
     obtain ⟨te, hte, hm⟩ := bind_ok htc
     simp only [evalExpr]
@@ -201,13 +215,12 @@ theorem evalExpr_sound (c : Ctx) (hc : CtxOk c) : ∀ (e : Expr) (st : State) (l
       cases hm
       rcases v with _ | _ | _ | _ | _ | (_ | o) <;> (try (revert hv1; simp [VT]; done))
       · simp only []
-        rw [staticMissing_eq h1 htc0]
-        exact EP.here h1 (VT.missing _ _ _)
+        rw [staticNullRead_member_eq h1 hte hp]
+        exact EP.here h1 (VT.nullRead _ _ _ _)
       · simp only []
         exact readProp_ok h1 hv1 hp
     · cases hm
   | .index e i, st, lt, t, h, htc => by
-    have htc0 := htc
     simp only [tcExpr] at htc
     obtain ⟨te, hte, htc⟩ := bind_ok htc
     obtain ⟨ti, hti, hix⟩ := bind_ok htc
@@ -218,8 +231,19 @@ theorem evalExpr_sound (c : Ctx) (hc : CtxOk c) : ∀ (e : Expr) (st : State) (l
     rintro ⟨iv, st2⟩ ⟨lt2, he2, h2, hv2, henv2, hopt2⟩
     apply Sound.mono _ (fun r hr => EP.weaken (EP.weaken hr he2 henv2 hopt2) he1 henv1 hopt1)
     simp only []
-    rw [staticMissing_eq h2 htc0]
-    exact indexRead_sound h2 hix (hv1.mono he2) hv2
+    cases te <;> simp [indexTy, notFound, ioe] at hix
+    · rename_i u
+      split at hix <;> simp at hix
+      subst_vars
+      rw [staticNullRead_list_eq h2 hte]
+      exact indexRead_sound h2 (by simp [indexTy, *]) (hv1.mono he2) hv2 (VT.missing _ _ _)
+        (fun _ _ => rfl)
+    · rename_i u vt
+      split at hix <;> simp at hix
+      subst_vars
+      rw [staticNullRead_dict_eq h2 hte]
+      exact indexRead_sound h2 (by simp [indexTy]) (hv1.mono he2) hv2 (VT.nullRead _ _ _ _)
+        (fun _ hu => by cases hu)
   | .hasValue e, st, lt, t, h, htc => by
     simp only [tcExpr] at htc
     obtain ⟨te, hte, htc⟩ := bind_ok htc

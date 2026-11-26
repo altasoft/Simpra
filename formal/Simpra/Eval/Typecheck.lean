@@ -22,8 +22,10 @@ the declared variables and their types (C# declares them all up front, cs:63-65)
 
 Not modelled: the conversion of `return e` and of a single-expression program to `TResult`
 (cs:55, 476). `TResult` is treated as `object`, so every result type is accepted. Domain
-primitives, enums, nullable value types and the external-functions object's properties are
-not modelled either.
+primitives, enums and the external-functions object's properties are not modelled either.
+.NET nullability is modelled only where it changes a value: a read through a null parent or of
+a missing dictionary key (`Schema.valueType`, `Ty.dict`'s flag, `Ty.nullRead`); `int?` and
+`int` are otherwise the same `num`.
 
 Citations: "cs" = Visitor/SimpraParserVisitor.cs; tools.cs / binary.cs / assign.cs = its
 partial files; paths are relative to `src/AltaSoft.Simpra/`.
@@ -224,7 +226,7 @@ def indexTy : Ty → Ty → Except Err Ty
   -- `CallBuiltinInstanceMethod(_, "Substring")` finds only the static `Substring` (cs:269-273)
   | .str, _ => notFound "SimpraString.Substring (instance)"
   -- `HandleDictionaryIndexAccess` (cs:579-601): key `Expression.Convert(index, string)`
-  | .dict v, ti => if ti = .str then .ok v else ioe
+  | .dict v _, ti => if ti = .str then .ok v else ioe
   -- `SimpraList this[SimpraNumber]` (SimpraList.cs:24): the index must be a number.
   -- Controller run: `l[true]` → InvalidOperationException. UNVERIFIED: a raw `bool` index is
   -- rejected too (no number/bool conversion, as in `convVar`).
@@ -493,7 +495,7 @@ def Ty.propOk : Ty → Bool
   | .num | .str | .bool | .date | .obj _ => true
   | .rbool => false
   | .list t => (match t with | .list _ => false | _ => true) && t.propOk
-  | .dict v => (match v with | .list _ => false | _ => true) && v.propOk
+  | .dict v _ => (match v with | .list _ => false | _ => true) && v.propOk
 
 /-- Schema well-formedness: every declared property type is `propOk`. The root class's
 existence is part of `Heap.conforms`: object 0 has class `S.root` and exactly its properties. -/
@@ -530,7 +532,7 @@ def Heap.conforms (S : Schema) (hp : Heap) : Prop :=
         ∀ p, match S.props c p with
           | some t => ∃ v, hp.objs o p = some v ∧ t.admits kind hp.lists v
           | none => hp.objs o p = none
-      | some (.dict t) => ∀ k v, hp.objs o k = some v → t.admits kind hp.lists v
+      | some (.dict t _) => ∀ k v, hp.objs o k = some v → t.admits kind hp.lists v
       | _ => True
 
 /-- Host behaviour that the soundness theorems assume, relative to a heap typing (`kind`,

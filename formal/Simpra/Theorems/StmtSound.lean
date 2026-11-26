@@ -347,6 +347,7 @@ theorem compoundCore_sound {c : Ctx} {lt st L op tl tr lv rv} (h : Inv c lt st)
   rcases tl with _ | _ | _ | _ | _ | (_ | _ | _ | _ | _ | a | a | a) | a | a
   all_goals rcases tr with _ | _ | _ | _ | _ | (_ | _ | _ | _ | _ | b | b | b) | b | b
   all_goals simp [compoundSig, Ty.isNestedList] at hsig
+  all_goals (try (obtain ⟨rfl, rfl⟩ := hsig))
   all_goals (try subst_vars)
   all_goals rcases lv with (_ | x) | (_ | x) | (_ | x) | (_ | x) | (_ | ra) | oa <;> (try (revert hl; simp [VT]; done))
   all_goals rcases rv with (_ | y) | (_ | y) | (_ | y) | (_ | y) | rb | ob <;> (try (revert hr; simp [VT]; done))

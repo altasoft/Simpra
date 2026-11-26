@@ -138,6 +138,7 @@ theorem binOp_arith (c : Ctx) {lt st tl tr t lv rv} (h : Inv c lt st) (op : BinO
   all_goals simp [binTy, arithSig, notFound, Ty.isScalar] at hb
   all_goals (try (split at hb <;> simp at hb))
   all_goals (try (rename_i heq; split at heq <;> simp at heq))
+  all_goals (try (obtain ⟨rfl, rfl⟩ := ‹(_ : Ty) = _ ∧ (_ : Bool) = _›))
   all_goals subst_vars
   all_goals rcases lv with (_ | x) | (_ | x) | (_ | x) | (_ | x) | ra | oa <;> (try (revert hl; simp [VT]; done))
   all_goals rcases rv with (_ | y) | (_ | y) | (_ | y) | (_ | y) | rb | ob <;> (try (revert hr; simp [VT]; done))
@@ -273,14 +274,18 @@ theorem truncNat_lt (i : Dec) (n : Nat) (h1 : (Dec.cmp i 0 != .lt) = true)
 theorem getD_mem {xs : List Value} {k : Nat} (hk : k < xs.length) (d : Value) : xs.getD k d ∈ xs := by
   simp [List.getD, List.getElem?_eq_getElem hk]
 
-theorem indexRead_sound {c lt st t ti te v iv} (h : Inv c lt st) (hi : indexTy t ti = .ok te)
-    (hv : VT c.kind lt t v) (hiv : VT c.kind lt ti iv) :
-    Sound (EP c lt st te) (indexRead v iv te.missing st) := by
+/-- `miss` is the value of a read with no underlying value (`staticNullRead`): any value of the
+result type, and exactly the element type's missing value for a list. -/
+theorem indexRead_sound {c lt st t ti te v iv miss} (h : Inv c lt st) (hi : indexTy t ti = .ok te)
+    (hv : VT c.kind lt t v) (hiv : VT c.kind lt ti iv) (hmiss : VT c.kind lt te miss)
+    (hlist : ∀ u, t = .list u → miss = te.missing) :
+    Sound (EP c lt st te) (indexRead v iv miss st) := by
   cases t <;> simp [indexTy, notFound, ioe] at hi
   · -- list
     rename_i u
     split at hi <;> simp at hi
     subst_vars
+    rw [hlist _ rfl]
     rcases v with _ | _ | _ | _ | rf | _ <;> (try (revert hv; simp [VT]; done))
     rcases iv with _ | _ | _ | _ | _ | _ <;> (try (revert hiv; simp [VT]; done))
     rename_i ix
@@ -304,19 +309,19 @@ theorem indexRead_sound {c lt st t ti te v iv} (h : Inv c lt st) (hi : indexTy t
             rcases x with _ | _ | _ | _ | _ | _ <;> simp_all [VT, Value.missingLike]
         · cases u <;> simp [Ty.missing, Value.isUntyped] at hu <;> simp [VT]
   · -- dict
-    rename_i u
+    rename_i u vt
     split at hi <;> simp at hi
     subst_vars
     rcases v with _ | _ | _ | _ | _ | (_ | o) <;> (try (revert hv; simp [VT]; done))
-    · simp only [indexRead]; exact Sound.ofRet h (VT.missing _ _ _)
+    · simp only [indexRead]; exact Sound.ofRet h hmiss
     · rcases iv with _ | (_ | k) | _ | _ | _ | _ <;> (try (revert hiv; simp [VT]; done))
       · simp only [indexRead]; simp [Sound, Err.runtime, KnownUnlisted]
       · simp only [indexRead]
         simp only [VT] at hv
         split
         · rename_i x hx
-          exact Sound.ofRet (h.emit _) (h.dict o u hv.1 hv.2 k x hx)
-        · exact Sound.ofRet h (VT.missing _ _ _)
+          exact Sound.ofRet (h.emit _) (h.dict o u vt hv.1 hv.2 k x hx)
+        · exact Sound.ofRet h hmiss
 
 
 

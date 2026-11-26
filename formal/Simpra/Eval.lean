@@ -16,8 +16,10 @@ Big-step evaluator mirroring the C# runtime (the expression tree built by
 * The evaluator dispatches on run-time values, but reads the static typing that `run` stores in
   the state (`State.schema`/`tys`) in the two places where C# uses a static type that the
   value does not determine:
-  - the typed missing value (`staticMissing`) read through a null object, for a missing
-    dictionary key, and for an out-of-range index;
+  - the value of a read with no underlying value (`staticNullRead`): a member of a null
+    object and a missing dictionary key or null dictionary give the present `default(T)` of a
+    non-nullable .NET value type and the typed missing value otherwise (`Ty.nullRead`); an
+    out-of-range list index gives the element type's missing value;
   - built-in versus host dispatch (`callFn`'s `builtin?`).
 
   Its own type rejects are kept, with the C# exception kind:
@@ -60,12 +62,31 @@ def staticTy (h : Host) (e : Expr) (st : State) : Option Ty :=
   | .ok t => some t
   | .error _ => none
 
-/-- C#'s typed "no value" for expression `e` (`default(T)` / `T.NoValue`), from its static
-type; the untyped `.obj none` when there is no static typing (`evalProgram`). -/
-def staticMissing (h : Host) (e : Expr) (st : State) : Value :=
-  match staticTy h e st with
-  | some t => t.missing
-  | none => .obj none
+/-- The value of a read that has no underlying value, from the static type of the *parent*
+expression (C# decides it from the .NET type of the property or of the dictionary values):
+* a member `o.p` of a null object: `o : obj c` and `c.p : t` give `t.nullRead (valueType c p)`
+  (`Condition(notNull, prop, default(P))`, SimpraParserVisitor.cs:227-253);
+* `o[i]` with `o : dict v vt` (missing key or null dictionary): `v.nullRead vt`
+  (`TryGetValue` / `default(V)`, cs:579-601);
+* `o[i]` with `o : list t` (out of range): `t.missing`, the element type's `NoValue`
+  (SimpraList.cs:24-30; C# spike: `List<decimal>` out of range is missing too);
+* no static typing (`evalProgram`): the untyped `.obj none`.
+C# spike (Task 7b) for the value-type defaults: 0, false, `DateTime.MinValue` (`Ty.dflt`). -/
+def staticNullRead (h : Host) (e : Expr) (st : State) : Value :=
+  match e with
+  | .member o p =>
+    match staticTy h o st with
+    | some (.obj c) =>
+      match st.schema.props c p with
+      | some t => t.nullRead (st.schema.valueType c p)
+      | none => .obj none
+    | _ => .obj none
+  | .index o _ =>
+    match staticTy h o st with
+    | some (.dict v vt) => v.nullRead vt
+    | some (.list t) => t.missing
+    | _ => .obj none
+  | _ => .obj none
 
 /-- `ConvertToSimpraType(_, convertLists := true)` of a .NET value (tools.cs:106-108, 518-569):
 a list goes through `NewSimpraList`, so a null list becomes a present empty list
@@ -328,12 +349,14 @@ def unOp (op : UnOp) (v : Value) : Except Err Value :=
   -- Expression.Negate/Not/UnaryPlus: InvalidOperationException (controller run: `not 5`, `-'a'`)
   | _, _ => exprErr
 
-/-- Index read (SimpraParserVisitor.cs:258-305). `miss` is the typed missing value of the whole
-index expression (`staticMissing`).
+/-- Index read (SimpraParserVisitor.cs:258-305). `miss` is the value of a read with no
+underlying value (`staticNullRead`): the element type's missing value for a list, `default(V)`
+for a dictionary.
 * List element `this[SimpraNumber]` (Types/SimpraList.cs:24-30): `i = index - 1`; in range →
   `Value[(int)i]`, else the element type's `NoValue`.
 * Dictionary (`HandleDictionaryIndexAccess`, cs:579-601): `TryGetValue`, else `default(V)`.
-  Controller run: `D['a']` → 'x', `D['zz']` → missing string. -/
+  Controller run: `D['a']` → 'x', `D['zz']` → missing string; `Dictionary<string, decimal>`:
+  `DN['zz']` → present 0. -/
 def indexRead (v iv : Value) (miss : Value) (st : State) : EvalM :=
   match v, iv with
   | .list rf, .num ix => do
@@ -459,16 +482,18 @@ def evalExpr (h : Host) : Expr → State → EvalM
     let (v, st) ← evalExpr h e st
     match v with
     | .obj (some o) => readProp o p st
-    -- `Condition(notNull, prop, default(P))` (cs:227-253): the property type's missing value.
-    -- Controller runs: `NullChild.Name is NullChild.Name` → true, `length(NullChild.Name)` → 0.
-    | .obj none => ret (staticMissing h (.member e p) st) st
+    -- `Condition(notNull, prop, default(P))` (cs:227-253): `default(P)` of the property's .NET
+    -- type: the missing value of a nullable type, the present default of a value type.
+    -- Controller runs: `NullChild.Name is NullChild.Name` → true, `length(NullChild.Name)` → 0;
+    -- `NullValueChild.Amount has value` → true (a `decimal`).
+    | .obj none => ret (staticNullRead h (.member e p) st) st
     -- Expression.Property on a type without that property: ArgumentException.
     -- UNVERIFIED (not run): exception kind.
     | _ => exprErr "ArgumentException"
   | .index e i, st => do
     let (v, st) ← evalExpr h e st
     let (iv, st) ← evalExpr h i st
-    indexRead v iv (staticMissing h (.index e i) st) st
+    indexRead v iv (staticNullRead h (.index e i) st) st
   | .hasValue e, st => do
     -- ISimpraType.HasValue (SimpraParserVisitor.cs:172-191)
     let (v, st) ← evalExpr h e st
@@ -728,7 +753,7 @@ calls has changed since Task 3:
 * the error kinds (`.reject` for compile-time Expression-factory rejects; `FormatException`);
 * dictionary reads;
 * `Value.unify` only unifies with a scalar;
-* `State.schema`/`tys` are empty here, so `staticMissing` and built-in dispatch fall back to
+* `State.schema`/`tys` are empty here, so `staticNullRead` and built-in dispatch fall back to
   the run-time values (the untyped `.obj none`);
 * host list results are copied (`copyList`, Task 4b). -/
 def evalProgram (h : Host) (o : Opts) (heap : Heap) (p : Program) : Except Err (Option Value × State) := do

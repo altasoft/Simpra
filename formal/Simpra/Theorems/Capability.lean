@@ -9,6 +9,16 @@ says which of these effects can occur: host calls only to functions named in the
 and property reads and writes only on objects reachable from the model root (or from a host
 result, see `G1_capability`).
 
+What counts as a host function (`Host.fn`) is wider than the external functions object. C#
+resolves a call on the **model type first** (tools.cs:198), so every public instance or static
+method of the model is callable, including inherited `System.Object` members (`GetType`,
+`ToString`, `Equals`, `GetHashCode`) and property accessors (`get_Amount`); confirmed by
+`CapabilityTests.Finding_G1_ModelObjectMethodsAreCallable`. `GetType()` returns a reflection
+`Type` whose properties a script can read in a member chain (`GetType().Assembly.Location`).
+`Host.fn` abstracts all of these names, and the objects they return are host results, so G1
+covers them only under the trusted assumption H1 (the host, including the model's own methods
+and the reflection objects they expose, is trusted).
+
 **G2 (immutability).** Under `Immutable`, or `DefaultImmutable` with no `$mutable on` anywhere
 in the program text, a run writes no model property. On a conforming heap, under any mutability,
 it never writes a model list in place either: a script only ever holds copies of model lists
@@ -283,11 +293,23 @@ theorem GV.missingLike {n : Nat} (v : Value) : GV h heap0 n v.missingLike := by
 theorem GV.tyMissing {n : Nat} (t : Ty) : GV h heap0 n t.missing := by
   cases t <;> simp [Ty.missing]
 
-theorem GV.staticMissing {n : Nat} (hh : Host) (e : Expr) (st : State) :
-    GV h heap0 n (staticMissing hh e st) := by
-  unfold Simpra.staticMissing
+theorem GV.tyNullRead {n : Nat} (vt : Bool) (t : Ty) : GV h heap0 n (t.nullRead vt) := by
+  unfold Ty.nullRead Ty.dflt
+  cases vt <;> cases t <;> simp [Ty.missing]
+
+theorem GV.staticNullRead {n : Nat} (hh : Host) (e : Expr) (st : State) :
+    GV h heap0 n (staticNullRead hh e st) := by
+  unfold Simpra.staticNullRead
   split
-  · exact GV.tyMissing _
+  · split
+    · split
+      · exact GV.tyNullRead _ _
+      · simp
+    · simp
+  · split
+    · exact GV.tyNullRead _ _
+    · exact GV.tyMissing _
+    · simp
   · simp
 
 theorem GV.unify {n : Nat} {l r : Value} (hl : GV h heap0 n l) (hr : GV h heap0 n r) :
@@ -616,7 +638,7 @@ theorem evalExpr_cap : ∀ (e : Expr) (st : State), CI h heap0 F w ce0 st → FE
     dsimp only
     split
     · exact (readProp_cap hc1 p hv1).mono fun r hr => hr.weaken hle1
-    · exact (EP'.here hc1 (GV.staticMissing _ _ _)).weaken hle1
+    · exact (EP'.here hc1 (GV.staticNullRead _ _ _)).weaken hle1
     · exact trivial
   | .index e i, st, hc, hF => by
     simp only [evalExpr]
@@ -624,7 +646,7 @@ theorem evalExpr_cap : ∀ (e : Expr) (st : State), CI h heap0 F w ce0 st → FE
     rintro ⟨v, st1⟩ ⟨hc1, hle1, hv1⟩
     refine Okp.bind (evalExpr_cap i st1 hc1 fun g hg => hF g (by simp [Expr.callsFn, hg])) ?_
     rintro ⟨iv, st2⟩ ⟨hc2, hle2, _⟩
-    exact (indexRead_cap hc2 (hv1.mono hle2) (GV.staticMissing _ _ _)).mono
+    exact (indexRead_cap hc2 (hv1.mono hle2) (GV.staticNullRead _ _ _)).mono
       fun r hr => hr.weaken (Nat.le_trans hle1 hle2)
   | .hasValue e, st, hc, hF => by
     simp only [evalExpr]
@@ -1128,6 +1150,12 @@ The reachable set includes host results because a host function may hand the scr
 object, and the script may then read and write it: `G1_cex_hostObject` (Counterexamples.lean)
 reads an object that is not reachable from the root. When host functions return no objects or
 lists, the set is exactly the objects reachable from the model root (`G1_capability_rootOnly`).
+
+"Host function" includes the model type's public methods and its inherited `System.Object`
+members (C# resolves calls on the model type first, tools.cs:198), so `f` ranges over those
+names too. `GetType()` is such a call, and the reflection object it returns (with its property
+chains, e.g. `GetType().Assembly.Location`) is a host result: it is in the reachable set, and
+its exposure is covered by H1, not ruled out by this theorem.
 -/
 theorem G1_capability (h : Host) (S : Schema) (o : Opts) (heap : Heap) (p : Program)
     (v : Option Value) (st : State) (hr : run h S o heap p = .ok (v, st)) :
@@ -1153,7 +1181,10 @@ theorem Reach.rootOnly {h : Host} {heap : Heap}
 
 /-- **G1, as ruled**: when host functions return no objects and no lists, property reads and
 writes are only on objects reachable from the model root through properties and list
-elements. -/
+elements. The hypothesis covers every callable name, including the model type's own methods.
+A host that faithfully models C# never satisfies it: `GetType()` (an inherited `System.Object`
+member) is always callable and returns an object. For real models the general `G1_capability`
+(with H1) applies. -/
 theorem G1_capability_rootOnly (h : Host) (S : Schema) (o : Opts) (heap : Heap) (p : Program)
     (hno : ∀ f args v, h.fn f args = .ok v → v.node = none)
     (v : Option Value) (st : State) (hr : run h S o heap p = .ok (v, st)) :

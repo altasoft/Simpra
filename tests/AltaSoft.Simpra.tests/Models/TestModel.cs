@@ -46,6 +46,7 @@ public class TestModel : BaseModel, ITransferModel
     public NonNegativeAmount? NullableAmount { get; set; }
     public int? NullableIntegerProperty { get; set; }
     public List<Customer2>? CustomerList { get; set; }
+    public Dictionary<string, decimal> Rates { get; set; } = new() { ["USD"] = 2.5m };
 
 }
 

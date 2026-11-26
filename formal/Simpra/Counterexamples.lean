@@ -334,10 +334,10 @@ theorem G1_cex_hostObject :
 
 /-! ## G2: without conformance, a model list can be written -/
 
-/-- Root `Model` with one dictionary property `D : dict num`. -/
+/-- Root `Model` with one dictionary property `D : dict num` (`Dictionary<string, decimal>`). -/
 def g2Schema : Schema where
   root := "Model"
-  props := fun c p => if c = "Model" && p = "D" then some (.dict .num) else none
+  props := fun c p => if c = "Model" && p = "D" then some (.dict .num true) else none
 
 /-- `D` is object 1, whose key `"k"` holds **list 0** (`[1]`) although the schema says the
 dictionary holds numbers: the heap does not conform. -/
@@ -394,14 +394,28 @@ theorem G2_finding_modelListAppendDropped :
       .ret (.call "length" [.var "Values"])])) = some (some (.num (some 3))) := by
   decide
 
-/-- **Lean/C# disagreement (G16, value-type default).** On the corpus heap `Transfer.Customer`
-is null, and the model reads `Transfer.Customer.Id` as the missing value, so `has value` is
-false. C# returns true: `Id` is a non-nullable `int`, read as a present `default(int)`
-(`ErrorWhitelistTests.Finding_G16_NullParentValueTypeMember_IsPresentDefault`). The model does
-not track .NET nullability; this theorem records the model's side of the disagreement. -/
-theorem G16_model_nullParentValueMember_missing :
+/-- **G16 (value-type default, matches C#).** On the corpus heap `Transfer.Customer` is null.
+`Customer2.Id` is a non-nullable `int`, so `Transfer.Customer.Id` reads as a present
+`default(int)` = 0 and `has value` is true, as in C#
+(`ErrorWhitelistTests.Finding_G16_NullParentValueTypeMember_IsPresentDefault`). It replaces
+Task 7's `G16_model_nullParentValueMember_missing`, which recorded the model's old (wrong) side
+of this disagreement. -/
+theorem G16_corpus_nullParentValueMember_present :
     retOf (Conformance.go (.expr (.hasValue (.member (.member (.var "Transfer") "Customer") "Id")))) =
+      some (some (.bool (some true))) ∧
+    retOf (Conformance.go (.expr (.member (.member (.var "Transfer") "Customer") "Id"))) =
+      some (some (.num (some 0))) ∧
+    retOf (Conformance.go (.expr (.hasValue (.member (.member (.var "Transfer") "Customer") "Name")))) =
       some (some (.bool (some false))) := by
+  decide
+
+/-- **G15 (value-type dictionary default, matches C#).** On the corpus heap `Rates` is a
+`Dictionary<string, decimal>`; the missing key `'zz'` reads as a present 0 (`has value` true), as
+in C# (`ErrorWhitelistTests.Finding_G15_MissingKeyOfValueTypeDictionary_IsPresentDefault`). -/
+theorem G15_corpus_valueDictMissingKey_present :
+    retOf (Conformance.go (.expr (.hasValue (.index (.var "Rates") (.str "zz"))))) =
+      some (some (.bool (some true))) ∧
+    retOf (Conformance.go (.expr (.index (.var "Rates") (.str "zz")))) = some (some (.num (some 0))) := by
   decide
 
 end Simpra

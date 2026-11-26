@@ -99,7 +99,7 @@ def nestSchema : Schema where
   props := fun c p =>
     if c = "Model" && p = "Items" then some (.list (.obj "Item"))
     else if c = "Model" && p = "Child" then some (.obj "Item")
-    else if c = "Model" && p = "D" then some (.dict .str)
+    else if c = "Model" && p = "D" then some (.dict .str false)
     else if c = "Item" && p = "Name" then some .str
     else none
 def goN (ss : List Stmt) : Res := run Host.sample nestSchema immut nestHeap (.block ss)

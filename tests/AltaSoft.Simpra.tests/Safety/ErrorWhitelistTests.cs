@@ -168,14 +168,14 @@ namespace AltaSoft.Simpra.Tests.Safety
         {
             // SAFE BEHAVIOUR: a member read through a null object is the missing value, so `Transfer.Amount has value`
             // is false (as for a string or nullable member). Observed: no exception, but a non-nullable value-type
-            // member reads as a present default(T) (0): `has value` is true. Lean G16_memberOfNull says missing value;
-            // Lean does not model .NET nullability (Prims.lean isUntyped note, Typecheck.lean header).
+            // member reads as a present default(T) (0): `has value` is true. The Lean model agrees (Task 7b):
+            // G16_memberOfNull, G16_memberOfNull_hasValue (Theorems/Core.lean), G16_corpus_nullParentValueMember_present.
             var model = TestModelFactory.GetTestModel();
             model.Transfer = null;
 
             Assert.True(SafetyRunner.Run<bool, TestModel>(model, "return Transfer.Amount has value", async));
             Assert.Equal(0m, SafetyRunner.Run<decimal, TestModel>(model, "return Transfer.Amount", async));
-            // The conformance model has Transfer present and Transfer.Customer null; Lean gives false here.
+            // The conformance model has Transfer present and Transfer.Customer null (corpus null_object_value_member).
             Assert.True(SafetyRunner.Run<bool, TestModel>(TestModelFactory.GetTestModel(), "return Transfer.Customer.Id has value", async));
             Assert.True(SafetyRunner.Run<bool, SafetyModel>(new SafetyModel(), "return NullValueChild.Amount has value", async));
             Assert.False(SafetyRunner.Run<bool, SafetyModel>(new SafetyModel(), "return NullValueChild.NullableAmount has value", async));
@@ -189,7 +189,8 @@ namespace AltaSoft.Simpra.Tests.Safety
         {
             // SAFE BEHAVIOUR: a missing key (or a null dictionary) reads as the missing value, so `has value` is false.
             // Observed: no exception, but for Dictionary<string, decimal> the read is a present default (0): `has value`
-            // is true. Lean G15_dictRead says the static type's missing value; Lean does not model .NET nullability.
+            // is true. The Lean model agrees (Task 7b): G15_dictRead_value (Theorems/Core.lean),
+            // G15_corpus_valueDictMissingKey_present, corpus value_dict_missing_key.
             var model = new SafetyModel();
 
             Assert.True(SafetyRunner.Run<bool, SafetyModel>(model, "return DN['zz'] has value", async));

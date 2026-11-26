@@ -28,8 +28,9 @@ from `heap.next`. `trace` is chronological (oldest first).
 `schema` and `tys` are the static typing that `run` established with `typecheck`: the model
 schema and the declared variables' types. They are read-only. The evaluator uses them where C#
 uses a static type and the run-time value does not determine it:
-* the typed missing value read through a null object, a missing dictionary key, or an
-  out-of-range index;
+* the value of a read with no underlying value (a member of a null object, a missing dictionary
+  key or null dictionary, an out-of-range index), which depends on the static type and on .NET
+  nullability (`staticNullRead`);
 * built-in versus host dispatch of a call.
 
 `evalProgram` leaves them empty, and the evaluator then falls back to its run-time guesses. -/
@@ -38,7 +39,7 @@ structure State where
   heap : Heap
   opts : ActiveOpts
   trace : Trace
-  schema : Schema := ⟨"", fun _ _ => none⟩
+  schema : Schema := { root := "", props := fun _ _ => none }
   tys : List (String × Ty) := []
 
 def Heap.setList (hp : Heap) (r : Ref) (l : List Value) : Heap :=
@@ -97,13 +98,11 @@ def sameCtor : Value → Value → Bool
   | .list _, .list _ | .obj _, .obj _ => true
   | _, _ => false
 
-/-- `.obj none` doubles as the *untyped* missing value: the model has no static types, so a
+/-- `.obj none` doubles as the *untyped* missing value: without static types (`evalProgram`) a
 missing parent object's property, an unassigned `let` variable, and an out-of-range read on an
-empty list all yield it. CONFIRMED (Task 7): for a non-nullable .NET value type C# yields the
-type's default instead, a *present* value (a non-nullable `decimal` property of a null parent, or
-a missing key of a `Dictionary<string, decimal>`, reads as present 0; `has value` is true). The
-model does not track .NET nullability, so its missing value is the nullable reading (see
-formal/FINDINGS.md, Finding_G16_NullParentValueTypeMember_IsPresentDefault). -/
+empty list all yield it. Under `run` these reads are typed (`staticNullRead`), and a
+non-nullable .NET value type reads as its present default (`Ty.nullRead`; confirmed by C#, Task 7:
+`Finding_G16_NullParentValueTypeMember_IsPresentDefault`, Task 7b spike). -/
 def isUntyped : Value → Bool
   | .obj none => true
   | _ => false

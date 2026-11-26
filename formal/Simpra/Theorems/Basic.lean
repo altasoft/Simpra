@@ -124,9 +124,9 @@ def VT (kind : ObjId → Option Ty) (lt : LT) : Ty → Value → Prop
   | .list _, .list none => True
   | .list t, .list (some r) => lt r = some t
   | .obj _, .obj none => True
-  | .dict _, .obj none => True
+  | .dict _ _, .obj none => True
   | .obj c, .obj (some o) => kind o = some (.obj c)
-  | .dict t, .obj (some o) => kind o = some (.dict t) ∧ (Ty.dict t).propOk = true
+  | .dict t vt, .obj (some o) => kind o = some (.dict t vt) ∧ (Ty.dict t vt).propOk = true
   | _, _ => False
 
 /-- Typing of lists of values against lists of types. -/
@@ -147,6 +147,15 @@ theorem VT.sameCtor {kind lt t a b} (ha : VT kind lt t a) (hb : VT kind lt t b) 
 
 theorem VT.missing (kind lt) (t : Ty) : VT kind lt t t.missing := by
   cases t <;> simp [VT, Ty.missing]
+
+theorem VT.dflt (kind lt) (t : Ty) : VT kind lt t t.dflt := by
+  cases t <;> simp [VT, Ty.dflt, Ty.missing]
+
+theorem VT.nullRead (kind lt) (vt : Bool) (t : Ty) : VT kind lt t (t.nullRead vt) := by
+  unfold Ty.nullRead
+  split
+  · exact VT.dflt _ _ _
+  · exact VT.missing _ _ _
 
 theorem VT.simpra {kind lt t v} (h : VT kind lt t v) : VT kind lt t.simpra v := by
   cases t <;> simp_all [Ty.simpra]
@@ -172,7 +181,7 @@ theorem VT.ofConvProp {kind lt tr t v} (hc : Simpra.convProp tr t = true) (h : V
 
 /-- A value typed as `.obj none` has an object or dictionary type. -/
 theorem VT.untyped {kind lt t v} (h : VT kind lt t v) (hu : v.isUntyped = true) :
-    (∃ c, t = .obj c) ∨ (∃ u, t = .dict u) := by
+    (∃ c, t = .obj c) ∨ (∃ u vt, t = .dict u vt) := by
   rcases v with _ | _ | _ | _ | (_ | r) | (_ | o) <;> simp [Value.isUntyped] at hu
   cases t <;> simp_all [VT]
 
@@ -187,7 +196,7 @@ theorem Ty.propOk_list {u : Ty} (h : (Ty.list u).propOk = true) :
     u.propOk = true ∧ ∀ w, u ≠ .list w := by
   cases u <;> simp_all [Ty.propOk]
 
-theorem Ty.propOk_dict {u : Ty} (h : (Ty.dict u).propOk = true) :
+theorem Ty.propOk_dict {u : Ty} {vt : Bool} (h : (Ty.dict u vt).propOk = true) :
     u.propOk = true ∧ ∀ w, u ≠ .list w := by
   cases u <;> simp_all [Ty.propOk]
 
@@ -240,7 +249,7 @@ structure Inv (c : Ctx) (lt : LT) (st : State) : Prop where
   clsSome : ∀ o cl p t, c.kind o = some (.obj cl) → c.S.props cl p = some t →
     ∃ v, st.heap.objs o p = some v ∧ PV c.kind lt st.heap t v
   clsNone : ∀ o cl p, c.kind o = some (.obj cl) → c.S.props cl p = none → st.heap.objs o p = none
-  dict : ∀ o t, c.kind o = some (.dict t) → (Ty.dict t).propOk = true →
+  dict : ∀ o t vt, c.kind o = some (.dict t vt) → (Ty.dict t vt).propOk = true →
     ∀ k v, st.heap.objs o k = some v → VT c.kind lt t v
   ltl : ∀ r u, lt r = some u →
     c.next0 ≤ r ∧ r < st.heap.next ∧ ∀ x ∈ st.heap.lists r, VT c.kind lt u x
@@ -328,7 +337,7 @@ theorem Inv.allocModel {c lt st} (h : Inv c lt st) (l : List Value) : Inv c lt (
     intro r hr _
     rw [State.alloc_lists, if_neg (Nat.ne_of_lt hr)]
   · intro o cl p hk hp; simpa using h.clsNone o cl p hk hp
-  · intro o t hk hok k v hv; exact h.dict o t hk hok k v (by simpa using hv)
+  · intro o t vt hk hok k v hv; exact h.dict o t vt hk hok k v (by simpa using hv)
   · intro r u hr
     obtain ⟨h1, h2, h3⟩ := h.ltl r u hr
     refine ⟨h1, by simp only [State.alloc_next]; romega, ?_⟩
@@ -360,7 +369,7 @@ theorem Inv.allocScript {c lt st} (h : Inv c lt st) (u : Ty) (l : List Value)
     · intro r hr hn
       simp [LT.set, Nat.ne_of_lt hr, hn]
   · intro o cl p hk hp; simpa using h.clsNone o cl p hk hp
-  · intro o t hk hok k v hv; exact (h.dict o t hk hok k v (by simpa using hv)).mono hext
+  · intro o t vt hk hok k v hv; exact (h.dict o t vt hk hok k v (by simpa using hv)).mono hext
   · intro r w hr
     by_cases hrn : r = st.heap.next
     · subst hrn
@@ -444,12 +453,12 @@ theorem Inv.setProp {c lt st o cl p t v} (h : Inv c lt st) (hk : c.kind o = some
       rw [hk] at hk'; cases hk'
       rw [hp] at hp'; cases hp'
     · rw [if_neg he]; exact h.clsNone o' cl' p' hk' hp'
-  · intro o' t' hk' hok k w hw
+  · intro o' t' vt' hk' hok k w hw
     simp only [hobjs] at hw
     by_cases he : o' = o ∧ k = p
     · obtain ⟨rfl, rfl⟩ := he
       rw [hk] at hk'; cases hk'
-    · rw [if_neg he] at hw; exact h.dict o' t' hk' hok k w hw
+    · rw [if_neg he] at hw; exact h.dict o' t' vt' hk' hok k w hw
   · exact h.ltl
   · exact h.next0
   · exact h.frozen

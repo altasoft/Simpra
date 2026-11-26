@@ -17,7 +17,7 @@ def Heap.conformsVia (S : Schema) (hp : Heap) (kind : ObjId → Option Ty) : Pro
         ∀ p, match S.props c p with
           | some t => ∃ v, hp.objs o p = some v ∧ t.admits kind hp.lists v
           | none => hp.objs o p = none
-      | some (.dict t) => ∀ k v, hp.objs o k = some v → t.admits kind hp.lists v
+      | some (.dict t _) => ∀ k v, hp.objs o k = some v → t.admits kind hp.lists v
       | _ => True
 
 theorem Heap.conforms_iff (S : Schema) (hp : Heap) :
@@ -82,7 +82,7 @@ theorem Inv.init {h : Host} {S : Schema} {heap : Heap} {kind : ObjId → Option 
     have := this p
     rw [hp] at this
     exact this
-  · intro o t hko hok k v hv
+  · intro o t vt hko hok k v hv
     dsimp only at hko hv ⊢
     have := hk o
     rw [hko] at this

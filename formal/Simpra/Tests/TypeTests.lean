@@ -27,7 +27,7 @@ def tSchema : Schema where
       else if p = "Child" then some (.obj "Item")
       else if p = "NullChild" then some (.obj "Item")
       else if p = "Items" then some (.list (.obj "Item"))
-      else if p = "D" then some (.dict .str)
+      else if p = "D" then some (.dict .str false)
       else if p = "NullStr" then some .str
       else none
     else if c = "Item" then
