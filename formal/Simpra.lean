@@ -9,3 +9,6 @@ import Simpra.Tests.HostTests
 import Simpra.Eval
 import Simpra.Tests.EvalTests
 import Simpra.Tests.TypeTests
+import Simpra.Theorems.Basic
+import Simpra.Theorems.Ops
+import Simpra.Theorems.ExprSound

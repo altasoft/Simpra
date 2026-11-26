@@ -30,9 +30,9 @@ partial files; paths are relative to `src/AltaSoft.Simpra/`.
 -/
 namespace Simpra
 
-private def ioe {α} : Except Err α := .error (.reject "InvalidOperationException")
-private def argEx {α} : Except Err α := .error (.reject "ArgumentException")
-private def notFound {α} (what : String) : Except Err α := .error (.compile s!"Method/operator not found: {what}")
+def ioe {α} : Except Err α := .error (.reject "InvalidOperationException")
+def argEx {α} : Except Err α := .error (.reject "ArgumentException")
+def notFound {α} (what : String) : Except Err α := .error (.compile s!"Method/operator not found: {what}")
 
 /-! ### Operator and method tables
 

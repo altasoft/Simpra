@@ -43,12 +43,12 @@ namespace Simpra
 
 abbrev EvalM := Except Err (Value × State)
 
-private def ret (v : Value) (st : State) : EvalM := .ok (v, st)
-private def retBool (b : Bool) (st : State) : EvalM := .ok (.bool (some b), st)
+def ret (v : Value) (st : State) : EvalM := .ok (v, st)
+def retBool (b : Bool) (st : State) : EvalM := .ok (.bool (some b), st)
 /-- `CallBuiltinStaticMethod`/`CallBuiltinInstanceMethod` miss: `SimpraException` (tools.cs:122-140). -/
-private def typeErr {α} (what : String) : Except Err α := .error (.compile s!"Method/operator not found: {what}")
+def typeErr {α} (what : String) : Except Err α := .error (.compile s!"Method/operator not found: {what}")
 /-- An `Expression` factory rejecting operand types at compile time. -/
-private def exprErr {α} (exn : String := "InvalidOperationException") : Except Err α := .error (.reject exn)
+def exprErr {α} (exn : String := "InvalidOperationException") : Except Err α := .error (.reject exn)
 
 /-- The static type of `e` under the typing `run` recorded in the state (`typecheck`'s
 `tcExpr`), if there is one. -/
@@ -64,6 +64,20 @@ def staticMissing (h : Host) (e : Expr) (st : State) : Value :=
   | some t => t.missing
   | none => .obj none
 
+/-- `ConvertToSimpraType(_, convertLists := true)` of a .NET value (tools.cs:106-108, 518-569):
+a list goes through `NewSimpraList`, so a null list becomes a present empty list
+(tools.cs:556-563) and any other list becomes a fresh **copy** (`Select` + `ToList()`,
+Types/SimpraList.cs:19). Other values are returned as they are. -/
+def copyList (v : Value) (st : State) : Value × State :=
+  match v with
+  | .list none =>
+    let (r, st) := st.alloc []
+    (.list (some r), st)
+  | .list (some r) =>
+    let (r', st) := st.alloc (st.heap.lists r)
+    (.list (some r'), st)
+  | _ => (v, st)
+
 /-- Read a model property, recording `readProp`. A list property goes through
 `ConvertToSimpraType(_, convertLists := true)` → `NewSimpraList` (tools.cs:106-108, 518-569):
 a null list becomes a present empty list (tools.cs:556-563); otherwise the script gets a fresh
@@ -75,14 +89,8 @@ def readProp (o : ObjId) (p : String) (st : State) : EvalM :=
   | none => .error (.compile s!"Property '{p}' not found")
   | some v =>
     let st := st.emit (.readProp o p)
-    match v with
-    | .list none =>
-      let (r, st) := st.alloc []
-      ret (.list (some r)) st
-    | .list (some r) =>
-      let (r', st) := st.alloc (st.heap.lists r)
-      ret (.list (some r')) st
-    | _ => ret v st
+    let (v, st) := copyList v st
+    ret v st
 
 /-- Write a model property, recording `writeProp`. A list is converted with `ConvertAll`
 (tools.cs:457-476), so the model receives a copy. -/
@@ -110,21 +118,21 @@ def toBool : Value → Except Err Bool
   | .obj none => .ok false -- UNVERIFIED: untyped missing
   | _ => exprErr
 
-private def allSame (v : Value) (l : List Value) : Bool := l.all (fun x => x.sameCtor v)
+def allSame (v : Value) (l : List Value) : Bool := l.all (fun x => x.sameCtor v)
 
 /-- A new list `xs` of the scalar's type (UNVERIFIED: element-type check is dynamic). -/
-private def newList (xs : List Value) (st : State) : EvalM :=
+def newList (xs : List Value) (st : State) : EvalM :=
   let (r, st) := st.alloc xs
   ret (.list (some r)) st
 
 /-- `scalar + list` appends the scalar at the END (`b.Value.Concat([a])`,
 Types/SimpraNumber.cs:90, SimpraString.cs:46, SimpraBool.cs:51, SimpraDate.cs:61). -/
-private def appendScalar (a : Value) (b : Option Ref) (st : State) : EvalM :=
+def appendScalar (a : Value) (b : Option Ref) (st : State) : EvalM :=
   let xs := st.elems b
   if allSame a xs then newList (xs ++ [a]) st else typeErr "scalar + list"
 
 /-- `in` (`T.In`, e.g. Types/SimpraNumber.cs:101): ordinal `Contains`, ignores `$case_sensitive`. -/
-private def inList (a : Value) (b : Value) (st : State) : Except Err Bool :=
+def inList (a : Value) (b : Value) (st : State) : Except Err Bool :=
   match a, b with
   -- Untyped missing left operand (e.g. `Child.Name` with a null `Child`) is a missing element
   -- of the list's type: false unless the list holds that type's default (controller run:
@@ -139,7 +147,7 @@ private def inList (a : Value) (b : Value) (st : State) : Except Err Bool :=
   | _, _ => typeErr "In"
 
 /-- `any in` / `all in` (Types/SimpraList.cs:60, 66). -/
-private def anyAll (all : Bool) (a b : Value) (st : State) : Except Err Bool :=
+def anyAll (all : Bool) (a b : Value) (st : State) : Except Err Bool :=
   match a, b with
   | .list ra, .list rb =>
     let xs := st.elems ra
@@ -148,7 +156,7 @@ private def anyAll (all : Bool) (a b : Value) (st : State) : Except Err Bool :=
   | _, _ => typeErr (if all then "All" else "Any")
 
 /-- `is` (`op_Equality` of the left type, Visitor/SimpraParserVisitor.binary.cs:10-13). -/
-private def isEq (a b : Value) (st : State) : Except Err Bool :=
+def isEq (a b : Value) (st : State) : Except Err Bool :=
   match a, b with
   | .num x, .num y => .ok (numD x == numD y)
   | .str x, .str y => .ok (strEq st.opts.caseSensitive (strD x) (strD y))
@@ -357,9 +365,13 @@ goes to the host (`IsSimpraBuiltinMethod`, tools.cs:16-25). C# decides this by t
 from `run`'s typing). With `none` (no static typing) the run-time values decide. Controller run:
 `length(true)`, `round('a')` → SimpraException (function not found). -/
 def callFn (h : Host) (f : String) (args : List Value) (builtin? : Option Bool) (st : State) : EvalM :=
+  -- The host result goes through `ConvertToSimpraType(result, true)` (tools.cs:224), so a
+  -- list result is copied like a property read (`copyList`).
   let host : EvalM := do
     let st := st.emit (.hostCall f)
-    ret (← h.fn f args) st
+    let v ← h.fn f args
+    let (v, st) := copyList v st
+    ret v st
   if builtin? == some false then host else
   match f, args with
   -- InternalLanguageFunctions.cs:15-22; missing string/list has Value "" / [] → 0.
