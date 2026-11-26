@@ -20,3 +20,4 @@ import Simpra.Theorems.TcStatic
 import Simpra.Theorems.Core
 import Simpra.Cost
 import Simpra.Theorems.Resources
+import Simpra.Counterexamples
