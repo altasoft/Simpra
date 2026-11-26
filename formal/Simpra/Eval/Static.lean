@@ -4,7 +4,11 @@ import Simpra.Syntax
 Compile-time behaviour of the C# visitor: it visits the whole program *before* anything
 runs, in visit order and ignoring control flow, and throws `SimpraException` on the first
 reject. `check` mirrors the rejects that do not need static types (scoping, mutability,
-directives, empty array literal); type rejects are raised by the evaluator when reached.
+directives, empty array literal). It is used only by `evalProgram`, the entry without static
+types. `run` uses `typecheck` (Eval/Typecheck.lean) instead: one pass in C# visit order that
+performs these rejects and the type rejects together. Note: `checkExpr` visits `when` arms in
+source order; C# visits condition 0, value 0, the `else` value, then the other arms last to
+first. `typecheck` follows the C# order.
 
 Visit order of `if` (Visitor/SimpraParserVisitor.cs:379-411): condition, then-block,
 else-block, then the `else if` arms in **reverse** order. `mutAfter*` computes the
@@ -110,7 +114,7 @@ def checkStmt (root : String → Bool) : Stmt → CState → Except Err CState
       throw (.compile "Cannot mutate state when it's in immutable state")
     -- `f(x) = 1`: `Expression.Assign` on a call → ArgumentException "Expression must be
     -- writeable". (If `f` does not resolve, C# throws SimpraException first while visiting the
-    -- call; the model has no function table — H1 boundary.)
+    -- call; `typecheck` models that through `Host.fnSig`.)
     if lhs matches .call _ _ then throw (.unlisted "ArgumentException")
     pure cs
   | .ret e, cs => do

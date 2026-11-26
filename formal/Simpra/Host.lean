@@ -1,5 +1,6 @@
 import Simpra.Value
 import Simpra.Error
+import Simpra.Types
 /-!
 The host environment: total, effect-free functions standing in for C# callbacks, plus the
 heap holding list contents and object properties, and the effect trace.
@@ -39,6 +40,12 @@ structure Host where
   /-- `regex input pattern ignoreCase`; a timeout is `.error .regexTimeout`. -/
   regex : String → String → Bool → Except Err Bool
   culture : Culture
+  /-- Compile-time signatures of the host functions (`TModel`/`TFunctions` methods,
+  `CallFunction`, tools.cs:177-226): the result type for these argument types, `none` when the
+  call does not resolve (SimpraException). UNVERIFIED abstraction: C# `FindBestMatch` picks
+  any method of the right arity, and a failed argument conversion is then an
+  InvalidOperationException; here such a host simply has no signature. -/
+  fnSig : String → List Ty → Option Ty
 
 inductive Effect where
   | readProp (o : ObjId) (p : String)
@@ -61,10 +68,23 @@ def Heap.sample : Heap where
   next := 1
 
 /-- Sample host (properties `Amount := num 50`, `Values := list 0` are in `Heap.sample`).
-Regex never matches; every function call throws. -/
+Regex never matches; every function call throws. It declares `foo() : num` and
+`Upper(num) : num`. -/
 def Host.sample : Host where
   fn := fun f _ => .error (.hostThrew f)
   regex := fun _ _ _ => .ok false
   culture := ⟨"invariant"⟩
+  fnSig := fun f ts =>
+    if f = "foo" && ts == [] then some .num
+    else if f = "Upper" && ts == [.num] then some .num
+    else none
+
+/-- Schema of `Heap.sample`: root class `Model` with `Amount : num`, `Values : list num`. -/
+def Schema.sample : Schema where
+  root := "Model"
+  props := fun c p =>
+    if c = "Model" && p = "Amount" then some .num
+    else if c = "Model" && p = "Values" then some (.list .num)
+    else none
 
 end Simpra

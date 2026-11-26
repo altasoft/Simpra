@@ -11,7 +11,7 @@ def defImmut : Opts := { caseSensitive := true, mutability := .defaultImmutable 
 def defMut : Opts := { caseSensitive := true, mutability := .defaultMutable }
 def ignoreCase : Opts := { caseSensitive := false, mutability := .immutable }
 
-def go (o : Opts) (p : Program) : Res := run Host.sample o Heap.sample p
+def go (o : Opts) (p : Program) : Res := run Host.sample Schema.sample o Heap.sample p
 def goB (o : Opts) (ss : List Stmt) : Res := go o (.block ss)
 def goE (e : Expr) : Res := go immut (.expr e)
 
@@ -92,7 +92,17 @@ def nestHeap : Heap where
     else if (o = 1 || o = 2) && p = "Name" then some (.str (some "n"))
     else none
   next := 1
-def goN (ss : List Stmt) : Res := run Host.sample immut nestHeap (.block ss)
+/-- Schema of `nestHeap`: `Items : list Item`, `Child : Item`, `D : Dictionary<string,string>`;
+class `Item` has `Name : str`. -/
+def nestSchema : Schema where
+  root := "Model"
+  props := fun c p =>
+    if c = "Model" && p = "Items" then some (.list (.obj "Item"))
+    else if c = "Model" && p = "Child" then some (.obj "Item")
+    else if c = "Model" && p = "D" then some (.dict .str)
+    else if c = "Item" && p = "Name" then some .str
+    else none
+def goN (ss : List Stmt) : Res := run Host.sample nestSchema immut nestHeap (.block ss)
 #guard isCompile (goN [.assign (.member (.index (.var "Items") (.num 1)) "Name") (.str "x")])
 #guard isCompile (goN [.letDecl "c" (.var "Child"), .assign (.member (.var "c") "Name") (.str "x")])
 -- D['a'] = 'x' on a Dictionary property → ArgumentException at compile time ("not writeable")
@@ -189,7 +199,20 @@ def missingHeap : Heap :=
       else if o = 0 && p = "N" then some (.num none)
       else if o = 0 && p = "Transfer" then some (.obj none)
       else Heap.sample.objs o p }
-def goM (e : Expr) : Res := run Host.sample immut missingHeap (.expr e)
+/-- Class `Transfer` (`Amount : num`, `Currency : str`), shared with `tmSchema`. -/
+def transferProps (p : String) : Option Ty :=
+  if p = "Amount" then some .num else if p = "Currency" then some .str else none
+def missingSchema : Schema where
+  root := "Model"
+  props := fun c p =>
+    if c = "Model" then
+      if p = "Name" then some .str
+      else if p = "N" then some .num
+      else if p = "Transfer" then some (.obj "Transfer")
+      else Schema.sample.props c p
+    else if c = "Transfer" then transferProps p
+    else none
+def goM (e : Expr) : Res := run Host.sample missingSchema immut missingHeap (.expr e)
 #guard retVal (goM (.hasValue (.var "Name"))) == some (bool false)
 #guard retVal (goM (.hasValue (.var "Amount"))) == some (bool true)
 #guard retVal (goM (.binary .add (.var "N") (.num 1))) == some (num 1)
@@ -240,7 +263,20 @@ def tmHeap (amount : Nat := 100) : Heap where
       else none
     else none
   next := 1
-def tm (o : Opts) (ss : List Stmt) (amount : Nat := 100) : Res := run Host.sample o (tmHeap amount) (.block ss)
+def tmSchema : Schema where
+  root := "Model"
+  props := fun c p =>
+    if c = "Model" then
+      if p = "Ccy" then some .str
+      else if p = "NullableAmount" then some .num
+      else if p = "Values" then some (.list .num)
+      else if p = "CustomerId" then some .num
+      else if p = "Transfer" then some (.obj "Transfer")
+      else none
+    else if c = "Transfer" then transferProps p
+    else none
+def tm (o : Opts) (ss : List Stmt) (amount : Nat := 100) : Res :=
+  run Host.sample tmSchema o (tmHeap amount) (.block ss)
 def tmE (e : Expr) (amount : Nat := 100) : Res := tm immut [.ret e] amount
 def intE (i : Int) : Expr := if i < 0 then .unary .neg (.num (Dec.ofNat i.natAbs)) else .num (Dec.ofNat i.toNat)
 def amountE : Expr := .member (.var "Transfer") "Amount"
@@ -342,8 +378,8 @@ def subst1 (s : String) (i : Int) : Option Value := retVal (tmE (.call "substrin
   (" X ", 1, " "), (" X ", 2, "X"), (" X ", 3, " "), ("USD", 2147483647, "")].all
   fun (s, i, e) => subst1 s i == some (str e)
 -- BuiltInFunctionsTests.cs:136-157 (null source → null)
-#guard retVal (run Host.sample immut missingHeap (.expr (.call "substring" [.var "Name", .num 1]))) == some (.str none)
-#guard retVal (run Host.sample immut missingHeap (.expr (.call "substring" [.var "Name", .num 0, .num 3])))
+#guard retVal (run Host.sample missingSchema immut missingHeap (.expr (.call "substring" [.var "Name", .num 1]))) == some (.str none)
+#guard retVal (run Host.sample missingSchema immut missingHeap (.expr (.call "substring" [.var "Name", .num 0, .num 3])))
   == some (.str none)
 -- BuiltInFunctionsTests.cs:173-222 (round, abs)
 #guard retVal (tmE (.call "round" [.num (Dec.ofFrac 314159 100000), .num 2])) == some (.num (some (Dec.ofFrac 314 100)))
@@ -361,7 +397,7 @@ def subst1 (s : String) (i : Int) : Option Value := retVal (tmE (.call "substrin
 #guard retVal (tmE (.call "number" [.str "123.45"])) == some (.num (some (Dec.ofFrac 12345 100)))
 #guard retVal (tmE (.call "number" [.bool true])) == some (num 1)
 #guard retVal (tmE (.call "number" [.bool false])) == some (num 0)
-#guard retVal (run Host.sample immut missingHeap (.expr (.call "number" [.var "Name"]))) == some (.num none)
+#guard retVal (run Host.sample missingSchema immut missingHeap (.expr (.call "number" [.var "Name"]))) == some (.num none)
 #guard (match retVal (tmE (dateE "2024-03-15")) with | some (.date (some _)) => true | _ => false)
 #guard retVal (tmE (.call "length" [.list [.bool true, .bool false, .bool true]])) == some (num 3)
 -- BuiltInFunctionsTests.cs:300-313
@@ -417,7 +453,15 @@ def spikeHeap : Heap where
     else if o = 0 && p = "NullList" then some (.list none)
     else none
   next := 1
-def sp (ss : List Stmt) : Res := run Host.sample immut spikeHeap (.block ss)
+def spikeSchema : Schema where
+  root := "Model"
+  props := fun c p =>
+    if c = "Model" && p = "Ccy" then some .str
+    else if c = "Model" && p = "Child" then some (.obj "Item")
+    else if c = "Model" && p = "NullList" then some (.list .num)
+    else if c = "Item" && p = "Name" then some .str
+    else none
+def sp (ss : List Stmt) : Res := run Host.sample spikeSchema immut spikeHeap (.block ss)
 def ioe : Option Err := some (.unlisted "InvalidOperationException")
 -- `return not 5`, `return -'a'` → InvalidOperationException
 #guard errOf (sp [.ret (.unary .not (.num 5))]) == ioe
@@ -433,8 +477,8 @@ def ioe : Option Err := some (.unlisted "InvalidOperationException")
 #guard errOf (sp [.letDecl "x" (.num 1), .assign (.var "x") (.str "a")]) == ioe
 -- `'a' < 1` → SimpraException (CompareTo lookup miss)
 #guard isCompile (sp [.ret (.cmp .lt (.str "a") (.num 1))])
--- `Upper(1) = 2`: a call is not a writeable target → ArgumentException. (C# gives
--- SimpraException first when `Upper` does not resolve; the model has no function table.)
+-- `Upper(1) = 2`: a call is not a writeable target → ArgumentException. `Host.sample` declares
+-- `Upper(num) : num`; without it C# throws SimpraException first (guarded in TypeTests).
 #guard errOf (sp [.assign (.call "Upper" [.num 1]) (.num 2)]) == some (.unlisted "ArgumentException")
 -- `if true then else end; return 1` → 1
 #guard retVal (sp [.ifElse [(.bool true, [])] (some []), .ret (.num 1)]) == some (num 1)

@@ -3,7 +3,9 @@ import Simpra.Error
 import Simpra.Syntax
 import Simpra.Value
 import Simpra.Tests.SyntaxTests
+import Simpra.Types
 import Simpra.Host
 import Simpra.Tests.HostTests
 import Simpra.Eval
 import Simpra.Tests.EvalTests
+import Simpra.Tests.TypeTests

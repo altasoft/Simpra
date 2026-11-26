@@ -1,21 +1,28 @@
 import Simpra.Eval.Prims
 import Simpra.Eval.Static
+import Simpra.Eval.Typecheck
 /-!
 Big-step evaluator mirroring the C# runtime (the expression tree built by
 `Visitor/SimpraParserVisitor*.cs` and the operators in `Types/*.cs`).
 
 * Defined by structural recursion only (`termination_by structural`), which gives G4.
-* Values are dynamically typed. C# compile-time type rejects are raised here when evaluation
-  reaches them, with the C# exception kind: a `CallBuiltin*Method` miss (operator/method not
-  found) is a `SimpraException` → `.compile` (`typeErr`); an `Expression` factory failure
-  (`Convert`, `Negate`, `Not`, `GreaterThan`, `NewArrayInit`, …) is an
-  `InvalidOperationException` → `.unlisted` (`exprErr`). Kinds confirmed by controller runs of
-  the real library.
-* Known model boundary until Task 4's typecheck: C# rejects type errors at compile time even in
-  unreached code (confirmed: `if false then let y = not 5 end; return 1` throws
-  InvalidOperationException); the model only rejects reached ones. Likewise `when`/`if` arms of
-  different types (`when true then 1 else 'a' end` → ArgumentException) need static types and
-  are not rejected yet.
+* Static phase: `run` first runs `typecheck` (Eval/Typecheck.lean). That is the C#
+  compile-time pass, a single pass in visit order over static types. It rejects type errors
+  even in unreached code (confirmed: `if false then let y = not 5 end; return 1` throws
+  InvalidOperationException), and `when`/`if` arms of different types
+  (`when true then 1 else 'a' end` → ArgumentException). It also performs every reject of
+  `check`, so `run` does not call `check`. Declared variables start as the typed missing value
+  of their static type (`Ty.missing`, C# `default(T)`).
+* The evaluator itself stays dynamically typed. It raises the same type rejects when
+  evaluation reaches them, with the C# exception kind:
+  - a `CallBuiltin*Method` miss (operator/method not found) is a `SimpraException` →
+    `.compile` (`typeErr`);
+  - an `Expression` factory failure (`Convert`, `Negate`, `Not`, `GreaterThan`,
+    `NewArrayInit`, …) is an `InvalidOperationException` → `.unlisted` (`exprErr`).
+  These are only reachable through `evalProgram`, which has no static phase and is kept for
+  the Task 4b proofs, or where the evaluator is stricter than the typecheck. The second case
+  covers the untyped missing value `.obj none` and the implicit numeric/bool conversions; see
+  the G10 hazards in Tests/TypeTests.lean.
 * Missing values ("no value") do not propagate through operators: operators read `.Value`,
   i.e. the type default (0, "", false, MinValue) and return a present result
   (Types/SimpraNumber.cs:85-88, SimpraString.cs:36, SimpraBool.cs:38-41).
@@ -652,14 +659,28 @@ def execOpt (h : Host) : Option (List Stmt) → State → ExecM
 termination_by structural o => o
 end
 
-/-- Run a program on an initial heap (root model object = `ObjId 0`): the compile-time pass,
-then evaluation. Declared variables start as the untyped missing value (C# declares all block
-variables up front with their default, SimpraParserVisitor.cs:63-65). A block without
-`return` yields `none` (`default(TResult)`, cs:61). -/
-def run (h : Host) (o : Opts) (heap : Heap) (p : Program) : Except Err (Option Value × State) := do
+/-- Evaluate a program on an initial heap (root model object = `ObjId 0`) **without the static
+phase**: only the scoping/mutability pass `check`, then evaluation. Declared variables start as
+the untyped missing value. A block without `return` yields `none` (`default(TResult)`, cs:61).
+This is the Task 3 evaluator entry, kept so that Task 4b can relate it to `typecheck`. -/
+def evalProgram (h : Host) (o : Opts) (heap : Heap) (p : Program) : Except Err (Option Value × State) := do
   let opts := ActiveOpts.ofOpts o
   let vars ← check (fun x => (heap.objs 0 x).isSome) opts p
   let st : State := { env := vars.map (fun x => (x, .obj none)), heap, opts, trace := [] }
+  match p with
+  | .block ss => execBlock h ss st
+  | .expr e => do
+    let (v, st) ← evalExpr h e st
+    pure (some v, st)
+
+/-- Run a program as the C# library does: compile (`typecheck` against the model schema `S`
+and the host signatures, in C# visit order), then evaluate. C# declares every block variable up
+front with its type's default (SimpraParserVisitor.cs:63-65), so each starts as `Ty.missing`
+of its static type. A block without `return` yields `none` (`default(TResult)`, cs:61). -/
+def run (h : Host) (S : Schema) (o : Opts) (heap : Heap) (p : Program) : Except Err (Option Value × State) := do
+  let vars ← typecheck h S o p
+  let opts := ActiveOpts.ofOpts o
+  let st : State := { env := vars.map (fun (x, t) => (x, t.missing)), heap, opts, trace := [] }
   match p with
   | .block ss => execBlock h ss st
   | .expr e => do
