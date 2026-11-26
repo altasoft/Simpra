@@ -377,7 +377,7 @@ theorem G2_cex_nonConforming :
     Reach.prop (p := "D") (v := .obj (some 1)) (Reach.root rfl) rfl rfl
   exact Reach.prop (p := "k") (v := .list (some 0)) h1 rfl rfl
 
-/-! ## Task 7 findings reproduced by the model (formal/FINDINGS.md) -/
+/-! ## Task 7 findings reproduced by the model (findings table in formal/GUARANTEES.md) -/
 
 /-- **G2 finding (silent drop).** On the corpus heap under `Immutable`, an index write to the
 model list property `Values` is accepted, goes to a fresh copy and is lost: `Values[1] = 9;
