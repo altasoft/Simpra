@@ -1,7 +1,8 @@
 import Simpra.Theorems.Resources
 import Simpra.Theorems.Capability
+import Simpra.Conformance
 /-!
-# Counterexamples (G1, G2, G5, G6)
+# Counterexamples (G1, G2, G5, G6) and Task 7 findings
 
 Concrete programs that refute a bound one might expect. Each one typechecks, so it is a program
 the C# library accepts and runs.
@@ -375,5 +376,32 @@ theorem G2_cex_nonConforming :
   have h1 : Reach modelRoot g2Heap (.obj 1) :=
     Reach.prop (p := "D") (v := .obj (some 1)) (Reach.root rfl) rfl rfl
   exact Reach.prop (p := "k") (v := .list (some 0)) h1 rfl rfl
+
+/-! ## Task 7 findings reproduced by the model (formal/FINDINGS.md) -/
+
+/-- **G2 finding (silent drop).** On the corpus heap under `Immutable`, an index write to the
+model list property `Values` is accepted, goes to a fresh copy and is lost: `Values[1] = 9;
+return Values[1]` returns 1. C#: `ImmutabilityTests.Finding_G2_ModelListWriteSilentlyDropped`. -/
+theorem G2_finding_modelListIndexWriteDropped :
+    retOf (Conformance.go (.block [.assign (.index (.var "Values") (Conformance.n 1)) (Conformance.n 9),
+      .ret (.index (.var "Values") (Conformance.n 1))])) = some (some (.num (some 1))) := by
+  decide
+
+/-- **G2 finding (silent drop).** `Values += 4; return length(Values)` returns 3 under
+`Immutable`: the append goes to a copy. -/
+theorem G2_finding_modelListAppendDropped :
+    retOf (Conformance.go (.block [.compound (.var "Values") .add (Conformance.n 4),
+      .ret (.call "length" [.var "Values"])])) = some (some (.num (some 3))) := by
+  decide
+
+/-- **Lean/C# disagreement (G16, value-type default).** On the corpus heap `Transfer.Customer`
+is null, and the model reads `Transfer.Customer.Id` as the missing value, so `has value` is
+false. C# returns true: `Id` is a non-nullable `int`, read as a present `default(int)`
+(`ErrorWhitelistTests.Finding_G16_NullParentValueTypeMember_IsPresentDefault`). The model does
+not track .NET nullability; this theorem records the model's side of the disagreement. -/
+theorem G16_model_nullParentValueMember_missing :
+    retOf (Conformance.go (.expr (.hasValue (.member (.member (.var "Transfer") "Customer") "Id")))) =
+      some (some (.bool (some false))) := by
+  decide
 
 end Simpra

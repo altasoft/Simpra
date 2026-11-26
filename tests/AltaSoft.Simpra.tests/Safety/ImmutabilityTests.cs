@@ -40,6 +40,14 @@ namespace AltaSoft.Simpra.Tests.Safety
             ["Values += 4\r\nreturn length(Values)", "mutable", 3m],
             ["Values -= 1\r\nreturn length(Values)", "immutable", 3m]);
 
+        public static IEnumerable<object[]> ModelListWrites() => SafetyAssert.OnBothPaths(
+            ["Values[1] = 9\r\nreturn 1", "immutable"],
+            ["Values[1] = 9\r\nreturn 1", "defaultImmutable"],
+            ["Values += 4\r\nreturn 1", "immutable"],
+            ["Values += 4\r\nreturn 1", "defaultImmutable"],
+            ["Values -= 1\r\nreturn 1", "immutable"],
+            ["let l = Values\r\nl += 4\r\nreturn 1", "immutable"]);
+
         [Theory]
         [Trait("Category", "SafetyGuarantee")]
         [MemberData(nameof(RejectedWrites))]
@@ -91,6 +99,22 @@ namespace AltaSoft.Simpra.Tests.Safety
 
             Assert.Equal("a", result);
             Assert.Single(model.CustomerList);
+        }
+
+        [Theory]
+        [Trait("Category", "SafetyGuarantee")]
+        [MemberData(nameof(ModelListWrites))]
+        public void Guarantee_G2_ModelListWrite_ModelUnchanged(string code, string mutability, bool async)
+        {
+            // G2 holds for list writes: the model's list is never modified (see Finding_G2_ModelListWriteSilentlyDropped
+            // for why the write is still a finding).
+            var model = new SafetyModel();
+            var values = model.Values;
+
+            SafetyRunner.Run<decimal, SafetyModel>(model, code, async, Options(mutability));
+
+            Assert.Same(values, model.Values);
+            AssertUnchanged(model);
         }
 
         [Theory]

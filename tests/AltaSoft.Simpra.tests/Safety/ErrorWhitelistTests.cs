@@ -266,8 +266,24 @@ namespace AltaSoft.Simpra.Tests.Safety
         public void Guarantee_G17_ListDivisionInUnreachedBranch_DoesNotThrow(bool async)
         {
             const string code = "let a = [1]\r\nif false then\r\nlet b = a / a\r\nend\r\nreturn 1";
+            const string literalCode = "if false then\r\nlet b = [1] / [1]\r\nend\r\nreturn 1";
 
             Assert.Equal(1m, SafetyRunner.Run<decimal, SafetyModel>(new SafetyModel(), code, async));
+            Assert.Equal(1m, SafetyRunner.Run<decimal, SafetyModel>(new SafetyModel(), literalCode, async));
+        }
+
+        [Theory]
+        [Trait("Category", "SafetyGuarantee")]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Guarantee_G19_LengthOfObjectList_IsSimpraException(bool async)
+        {
+            // `length` is not defined on a list of objects, whether the list is null or not: a compile-time
+            // SimpraException ("Function 'length(SimpraList`2)' not found"), which is whitelisted.
+            var model = TestModelFactory.GetTestModel();
+            model.CustomerList = null;
+
+            Assert.Throws<SimpraException>(() => SafetyRunner.Run<decimal, TestModel>(model, "return length(CustomerList)", async));
         }
 
         [Theory]
@@ -326,14 +342,12 @@ namespace AltaSoft.Simpra.Tests.Safety
             Assert.Throws<FormatException>(() => SafetyRunner.Run<object?, SafetyModel>(new SafetyModel(), code, async));
         }
 
+        // SAFE BEHAVIOUR: `[]` is an empty list (sum 0, any in false, all in true), or a SimpraException.
         [Theory]
         [Trait("Category", "SafetyFinding")]
         [MemberData(nameof(EmptyListLiterals))]
-        public void Finding_G19_EmptyListLiteral_ThrowsInvalidOperationException(string code, bool async)
-        {
-            // SAFE BEHAVIOUR: `[]` is an empty list (sum 0, any in false, all in true), or a SimpraException.
+        public void Finding_G19_EmptyListLiteral_ThrowsInvalidOperationException(string code, bool async) =>
             Assert.Throws<InvalidOperationException>(() => SafetyRunner.Compile<object?, SafetyModel>(code, async));
-        }
 
         [Theory]
         [Trait("Category", "SafetyFinding")]
