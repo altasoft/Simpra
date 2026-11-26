@@ -408,4 +408,45 @@ def vm3 : Res := tm defImmut [.directive .mutable true, .assign amountE (.num 15
 #guard isCompile (tm immut [.directive .mutable true, .ret (.num 1)])
 #guard isCompile (tm immut [.assign amountE (.num 500), .ret amountE])
 
+-- ── Controller runs of the real library (exception kinds, missing values) ──
+def spikeHeap : Heap where
+  lists := fun _ => []
+  objs := fun o p =>
+    if o = 0 && p = "Ccy" then some (.str none)
+    else if o = 0 && p = "Child" then some (.obj none)
+    else if o = 0 && p = "NullList" then some (.list none)
+    else none
+  next := 1
+def sp (ss : List Stmt) : Res := run Host.sample immut spikeHeap (.block ss)
+def ioe : Option Err := some (.unlisted "InvalidOperationException")
+-- `return not 5`, `return -'a'` → InvalidOperationException
+#guard errOf (sp [.ret (.unary .not (.num 5))]) == ioe
+#guard errOf (sp [.ret (.unary .neg (.str "a"))]) == ioe
+-- `return 'a' and true`, `if 'a' then ...` → InvalidOperationException
+#guard errOf (sp [.ret (.and (.str "a") (.bool true))]) == ioe
+#guard errOf (sp [.ifElse [(.str "a", [.ret (.num 1)])] none]) == ioe
+-- `return [1, 'a']` → InvalidOperationException
+#guard errOf (sp [.ret (.list [.num 1, .str "a"])]) == ioe
+-- chained comparison on strings → InvalidOperationException
+#guard errOf (sp [.letDecl "x" (.str "a"), .ret (.chained (.var "x") .gt (.str "b") .and .lt (.str "c"))]) == ioe
+-- `let x = 1; x = 'a'` → InvalidOperationException
+#guard errOf (sp [.letDecl "x" (.num 1), .assign (.var "x") (.str "a")]) == ioe
+-- `'a' < 1` → SimpraException (CompareTo lookup miss)
+#guard isCompile (sp [.ret (.cmp .lt (.str "a") (.num 1))])
+-- `Upper(1) = 2`: a call is not a writeable target → ArgumentException. (C# gives
+-- SimpraException first when `Upper` does not resolve; the model has no function table.)
+#guard errOf (sp [.assign (.call "Upper" [.num 1]) (.num 2)]) == some (.unlisted "ArgumentException")
+-- `if true then else end; return 1` → 1
+#guard retVal (sp [.ifElse [(.bool true, [])] (some []), .ret (.num 1)]) == some (num 1)
+-- `Ccy in ['USD']` with null string → false; `Child.Name in ['USD']` with null Child → false
+#guard retVal (sp [.ret (.binary .in_ (.var "Ccy") (strs ["USD"]))]) == some (bool false)
+#guard retVal (sp [.ret (.binary .in_ (.member (.var "Child") "Name") (strs ["USD"]))]) == some (bool false)
+#guard retVal (sp [.ret (.binary .notIn (.member (.var "Child") "Name") (strs ["USD"]))]) == some (bool true)
+-- `let l = NullList; l += 4; return length(l)` → 1
+#guard retVal (sp [.letDecl "l" (.var "NullList"), .compound (.var "l") .add (.num 4),
+  .ret (.call "length" [.var "l"])]) == some (num 1)
+-- a missing local list (string split with a missing operand) also takes the element
+#guard retVal (sp [.letDecl "l" (.binary .div (.var "Ccy") (.str ",")), .compound (.var "l") .add (.str "x"),
+  .ret (.call "length" [.var "l"])]) == some (num 1)
+
 end Simpra.EvalTests

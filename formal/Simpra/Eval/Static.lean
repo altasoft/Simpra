@@ -108,6 +108,10 @@ def checkStmt (root : String → Bool) : Stmt → CState → Except Err CState
     checkExpr root cs.vars e
     if !cs.isMutable && isMemberLhs root lhs then
       throw (.compile "Cannot mutate state when it's in immutable state")
+    -- `f(x) = 1`: `Expression.Assign` on a call → ArgumentException "Expression must be
+    -- writeable". (If `f` does not resolve, C# throws SimpraException first while visiting the
+    -- call; the model has no function table — H1 boundary.)
+    if lhs matches .call _ _ then throw (.unlisted "ArgumentException")
     pure cs
   | .ret e, cs => do
     checkExpr root cs.vars e

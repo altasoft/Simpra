@@ -5,10 +5,17 @@ Big-step evaluator mirroring the C# runtime (the expression tree built by
 `Visitor/SimpraParserVisitor*.cs` and the operators in `Types/*.cs`).
 
 * Defined by structural recursion only (`termination_by structural`), which gives G4.
-* Values are dynamically typed. A C# compile-time type reject (operator/method not found,
-  `SimpraException` or an `Expression` factory exception) is `.compile` here, raised when
-  evaluation reaches it. UNVERIFIED: C# rejects such programs even in branches that never
-  run; the model only rejects reached ones.
+* Values are dynamically typed. C# compile-time type rejects are raised here when evaluation
+  reaches them, with the C# exception kind: a `CallBuiltin*Method` miss (operator/method not
+  found) is a `SimpraException` → `.compile` (`typeErr`); an `Expression` factory failure
+  (`Convert`, `Negate`, `Not`, `GreaterThan`, `NewArrayInit`, …) is an
+  `InvalidOperationException` → `.unlisted` (`exprErr`). Kinds confirmed by controller runs of
+  the real library.
+* Known model boundary until Task 4's typecheck: C# rejects type errors at compile time even in
+  unreached code (confirmed: `if false then let y = not 5 end; return 1` throws
+  InvalidOperationException); the model only rejects reached ones. Likewise `when`/`if` arms of
+  different types (`when true then 1 else 'a' end` → ArgumentException) need static types and
+  are not rejected yet.
 * Missing values ("no value") do not propagate through operators: operators read `.Value`,
   i.e. the type default (0, "", false, MinValue) and return a present result
   (Types/SimpraNumber.cs:85-88, SimpraString.cs:36, SimpraBool.cs:38-41).
@@ -21,7 +28,10 @@ abbrev EvalM := Except Err (Value × State)
 
 private def ret (v : Value) (st : State) : EvalM := .ok (v, st)
 private def retBool (b : Bool) (st : State) : EvalM := .ok (.bool (some b), st)
+/-- `CallBuiltinStaticMethod`/`CallBuiltinInstanceMethod` miss: `SimpraException` (tools.cs:122-140). -/
 private def typeErr {α} (what : String) : Except Err α := .error (.compile s!"Method/operator not found: {what}")
+/-- An `Expression` factory rejecting operand types at compile time. -/
+private def exprErr {α} (exn : String := "InvalidOperationException") : Except Err α := .error (.unlisted exn)
 
 /-- Read a model property, recording `readProp`. A list property goes through
 `ConvertToSimpraType(_, convertLists := true)` → `NewSimpraList` (tools.cs:106-108, 518-569):
@@ -49,7 +59,8 @@ def writeProp (o : ObjId) (p : String) (v : Value) (st : State) : Except Err Sta
   match st.heap.objs o p with
   | none => .error (.compile s!"Property '{p}' not found")
   | some old =>
-    if !(old.sameCtor v || v.isUntyped) then typeErr s!"convert to type of '{p}'"
+    -- ConvertToType → Expression.Convert (tools.cs:424-448): InvalidOperationException
+    if !(old.sameCtor v || v.isUntyped) then exprErr
     else
       let (v, st) : Value × State := match v with
         | .list rf =>
@@ -60,12 +71,13 @@ def writeProp (o : ObjId) (p : String) (v : Value) (st : State) : Except Err Sta
       .ok (st.emit (.writeProp o p))
 
 /-- `ConvertToBool` (tools.cs:411-422): `SimpraBool` → `.Value`; `SimpraNumber` → `Value != 0`
-(implicit operator, Types/SimpraNumber.cs:41). -/
+(implicit operator, Types/SimpraNumber.cs:41). No conversion from string etc.:
+`Expression.Convert` throws InvalidOperationException (controller run: `'a' and true`, `if 'a'`). -/
 def toBool : Value → Except Err Bool
   | .bool b => .ok (boolD b)
   | .num n => .ok (!(numD n).isZero)
   | .obj none => .ok false -- UNVERIFIED: untyped missing
-  | _ => typeErr "conversion to bool"
+  | _ => exprErr
 
 private def allSame (v : Value) (l : List Value) : Bool := l.all (fun x => x.sameCtor v)
 
@@ -83,6 +95,14 @@ private def appendScalar (a : Value) (b : Option Ref) (st : State) : EvalM :=
 /-- `in` (`T.In`, e.g. Types/SimpraNumber.cs:101): ordinal `Contains`, ignores `$case_sensitive`. -/
 private def inList (a : Value) (b : Value) (st : State) : Except Err Bool :=
   match a, b with
+  -- Untyped missing left operand (e.g. `Child.Name` with a null `Child`) is a missing element
+  -- of the list's type: false unless the list holds that type's default (controller run:
+  -- `Child.Name in ['USD']` → false).
+  | .obj none, .list rb =>
+    let xs := st.elems rb
+    .ok (match xs with
+      | x :: _ => containsEq xs x.missingLike
+      | [] => false)
   | .list _, _ | .obj _, _ => typeErr "In"
   | _, .list rb => .ok (containsEq (st.elems rb) a)
   | _, _ => typeErr "In"
@@ -108,7 +128,8 @@ private def isEq (a b : Value) (st : State) : Except Err Bool :=
 
 /-- Binary operators (Visitor/SimpraParserVisitor.cs:82-113). Operands already evaluated. -/
 def binOp (h : Host) (op : BinOp) (l r : Value) (st : State) : EvalM :=
-  let (l, r) := Value.unify l r
+  -- `in`/`not in` handle an untyped left operand themselves (see `inList`).
+  let (l, r) := if op == .in_ || op == .notIn then (l, r) else Value.unify l r
   let cs := st.opts.caseSensitive
   match op with
   | .is => do retBool (← isEq l r st) st
@@ -251,7 +272,9 @@ def compareVals (op : CmpOp) (l r : Value) : Except Err Bool := do
 def chainCmp (op : CmpOp) (l r : Value) : Except Err Bool :=
   match Value.unify l r with
   | (.num _, .num _) | (.date _, .date _) => compareVals op l r
-  | _ => typeErr "comparison operator"
+  -- Expression.GreaterThan etc. on other types: InvalidOperationException (controller run:
+  -- `x > 'b' and < 'c'`).
+  | _ => exprErr
 
 /-- Unary operators (SimpraParserVisitor.cs:138-151). -/
 def unOp (op : UnOp) (v : Value) : Except Err Value :=
@@ -260,7 +283,8 @@ def unOp (op : UnOp) (v : Value) : Except Err Value :=
   | .neg, .num a => checkedNum (numD a).neg -- Types/SimpraNumber.cs:82: present result
   | .pos, .num a => .ok (.num a) -- Types/SimpraNumber.cs:83: identity (missing stays missing)
   | .not, .bool b => .ok (.bool (some (!boolD b))) -- Types/SimpraBool.cs:37
-  | _, _ => typeErr "unary operator"
+  -- Expression.Negate/Not/UnaryPlus: InvalidOperationException (controller run: `not 5`, `-'a'`)
+  | _, _ => exprErr
 
 /-- List element read `this[SimpraNumber]` (Types/SimpraList.cs:24-30): `i = index - 1`;
 in range → `Value[(int)i]`, else the element type's `NoValue`. -/
@@ -279,7 +303,9 @@ def indexRead (v iv : Value) (st : State) : EvalM :=
   -- `"abc"[1]`: `CallBuiltinInstanceMethod(_, "Substring")` finds only the *static*
   -- `SimpraString.Substring` (SimpraParserVisitor.cs:269-273, tools.cs:132-140) → compile error.
   | .str _, _ => typeErr "SimpraString.Substring (instance)"
-  | _, _ => typeErr "index access"
+  -- VisitIndexAccess throws InvalidOperationException for a non-indexable type
+  -- (SimpraParserVisitor.cs:304); a non-number list index fails `Expression.Convert` (same kind).
+  | _, _ => exprErr
 
 /-- Built-in functions (InternalLanguageFunctions.cs), else the host (`CallFunction`,
 tools.cs:177-226) which records `hostCall`. A built-in name with no matching overload also
@@ -351,7 +377,8 @@ def evalExpr (h : Host) : Expr → State → EvalM
     | [] => .error (Err.unlisted "InvalidOperationException")
     | v :: _ =>
       if allSame v vs then newList vs st
-      else typeErr "array literal with mixed element types (C#: ArgumentException)"
+      -- Expression.NewArrayInit: InvalidOperationException (controller run: `[1, 'a']`)
+      else exprErr
   | .var x, st =>
     -- Model property first, then local variable (SimpraParserVisitor.cs:518-548).
     if (st.heap.objs 0 x).isSome then readProp 0 x st
@@ -367,7 +394,9 @@ def evalExpr (h : Host) : Expr → State → EvalM
     match v with
     | .obj (some o) => readProp o p st
     | .obj none => ret (.obj none) st
-    | _ => typeErr s!"property '{p}' on a non-object"
+    -- Expression.Property on a type without that property: ArgumentException.
+    -- UNVERIFIED (not run): exception kind.
+    | _ => exprErr "ArgumentException"
   | .index e i, st => do
     let (v, st) ← evalExpr h e st
     let (iv, st) ← evalExpr h i st
@@ -385,7 +414,7 @@ def evalExpr (h : Host) : Expr → State → EvalM
     let v := if v.isUntyped then Value.num none else v
     match v with
     | .num a => do ret (← checkedNum ((numD a).mul (Dec.ofFrac 1 100))) st
-    | _ => typeErr "%"
+    | _ => exprErr -- Expression.Multiply
   | .binary op l r, st => do
     let (lv, st) ← evalExpr h l st
     let (rv, st) ← evalExpr h r st
@@ -463,7 +492,9 @@ def execAssign (h : Host) (lhs rhs : Expr) (st : State) : Except Err State :=
       | none => .error (.compile s!"Identifier '{x}' not found")
       | some old =>
         if old.sameCtor v || old.isUntyped || v.isUntyped then .ok (st.bind x v)
-        else typeErr s!"convert to type of '{x}'"
+        -- ConvertToType → Expression.Convert: InvalidOperationException (controller run:
+        -- `let x = 1; x = 'a'`)
+        else exprErr
   | .member e p => do
     let (ov, st) ← evalExpr h e st
     let (v, st) ← evalExpr h rhs st
@@ -471,7 +502,9 @@ def execAssign (h : Host) (lhs rhs : Expr) (st : State) : Except Err State :=
     | .obj (some o) => writeProp o p v st
     -- Write access has no null check (SimpraParserVisitor.cs:215-222): NullReferenceException.
     | .obj none => .error (Err.unlisted "NullReferenceException")
-    | _ => typeErr s!"property '{p}' on a non-object"
+    -- Expression.Property on a type without that property: ArgumentException.
+    -- UNVERIFIED (not run): exception kind.
+    | _ => exprErr "ArgumentException"
   | .index e i => do
     let (lv, st) ← evalExpr h e st
     let (iv, st) ← evalExpr h i st
@@ -482,7 +515,7 @@ def execAssign (h : Host) (lhs rhs : Expr) (st : State) : Except Err State :=
       -- List<T> indexer throws ArgumentOutOfRangeException when out of range.
       let xs := st.elems rf
       let k ← toInt32 (← ((numD ix).sub 1).checked)
-      if !(allSame v xs) then typeErr "list element type"
+      if !(allSame v xs) then exprErr -- ConvertToType → Expression.Convert
       else match rf with
         | some r =>
           if 0 ≤ k && k < xs.length then .ok (st.writeList r (xs.set k.toNat v))
@@ -493,7 +526,7 @@ def execAssign (h : Host) (lhs rhs : Expr) (st : State) : Except Err State :=
     -- `TryGetValue` block throws ArgumentException "Expression must be writeable" at compile
     -- time (confirmed against the real library by the controller).
     | .obj (some _), _ => .error (.unlisted "ArgumentException")
-    | _, _ => typeErr "indexer set"
+    | _, _ => exprErr -- VisitIndexAccess / Expression.Convert (SimpraParserVisitor.cs:296-304)
   -- e.g. `f(x) = 1`: `Expression.Assign` on a call → ArgumentException (not writeable).
   | _ => .error (.unlisted "ArgumentException")
 
@@ -537,8 +570,15 @@ def execCompound (h : Host) (lhs : Expr) (op : AddSub) (rhs : Expr) (st : State)
     match x with
     | .list _ => .ok (st.writeList r ys)
     | _ => if allSame x xs then .ok (st.writeList r ys) else typeErr "AddAndAssign element type"
-  -- UNVERIFIED: C# mutates the hidden empty List of a missing list (HasValue stays false).
-  | .list none, _ => pure st
+  -- Missing list: `SimpraList(null)` still owns an empty `List<T>` (Types/SimpraList.cs:15),
+  -- which `AddAndAssign` fills (controller run: `let l = NullList; l += 4; return length(l)` → 1).
+  -- Model boundary: the result is a present list here; C# keeps HasValue = false.
+  | .list none, x =>
+    let ys : List Value := match x with
+      | .list rb => if op == .add then st.elems rb else []
+      | _ => if op == .add then [x] else []
+    let (r, st) := st.alloc ys
+    pure (store (.list (some r)) st)
   | _, _ => typeErr "AddAndAssign/SubtractAndAssign"
 
 mutual
