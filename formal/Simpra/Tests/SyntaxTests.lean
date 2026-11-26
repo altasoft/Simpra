@@ -16,6 +16,10 @@ open Simpra
 #guard Dec.add (Dec.ofFrac 1 2) (Dec.ofFrac 1 3) == Dec.ofFrac 5 6
 #guard Dec.div (Dec.ofNat 1) (Dec.ofNat 0) == none
 #guard Dec.idiv (Dec.ofNat 10) (Dec.ofNat 3) == some (Dec.ofNat 3)
+#guard Dec.idiv (Dec.ofNat 7) (Dec.ofNat 2) == some (Dec.ofNat 4)
+#guard Dec.idiv (Dec.ofNat 5) (Dec.ofNat 2) == some (Dec.ofNat 2)
+#guard Dec.idiv (Dec.ofInt (-7)) (Dec.ofNat 2) == some (Dec.ofInt (-4))
+#guard Dec.idiv (Dec.ofInt (-5)) (Dec.ofNat 2) == some (Dec.ofInt (-2))
 #guard Dec.percent (Dec.ofNat 50) == Dec.ofFrac 1 2
 #guard Dec.roundTo (Dec.ofFrac 1234 1000) 2 == Dec.ofFrac 123 100
 #guard Dec.cmp (Dec.ofNat 1) (Dec.ofNat 2) == Ordering.lt

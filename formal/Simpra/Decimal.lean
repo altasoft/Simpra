@@ -51,12 +51,6 @@ def div (a b : Dec) : Option Dec :=
     let d := a.den * b.num.natAbs
     some (ofFrac (if b.num < 0 then -n else n) d)
 
-/-- Integer division `//`: quotient truncated toward zero; `none` on a zero divisor. -/
-def idiv (a b : Dec) : Option Dec :=
-  match div a b with
-  | none => none
-  | some q => some (ofInt (q.num.tdiv (q.den : Int)))
-
 /-- Postfix percent: `x% = x / 100`. -/
 def percent (a : Dec) : Dec := mul a (ofFrac 1 100)
 
@@ -76,6 +70,10 @@ def round (a : Dec) : Dec :=
   if r2 < d then ofInt fl
   else if r2 > d then ofInt (fl + 1)
   else if fl % 2 == 0 then ofInt fl else ofInt (fl + 1)
+
+/-- `//`: as in C# (`round(a / b)`), the exact quotient rounded with banker's rounding; `none` on a zero divisor. -/
+def idiv (a b : Dec) : Option Dec :=
+  (div a b).map round
 
 /-- Round to `n` decimal places (banker's rounding). -/
 def roundTo (a : Dec) (n : Nat) : Dec :=
