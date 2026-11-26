@@ -1,7 +1,7 @@
 import Simpra.Theorems.Resources
 import Simpra.Theorems.Capability
 /-!
-# Counterexamples (G1, G5, G6)
+# Counterexamples (G1, G2, G5, G6)
 
 Concrete programs that refute a bound one might expect. Each one typechecks, so it is a program
 the C# library accepts and runs.
@@ -218,36 +218,162 @@ def hostObj : Host where
   culture := ⟨"invariant"⟩
   fnSig := fun f ts => if f = "f" && ts == [] then some (.obj "Model") else none
 
-/-- Root object 0 and object 7 both have `Amount`; nothing links the root to object 7. -/
+/-- Two `Model` objects, the root 0 and object 7, each with `Amount = 50` and `Values = list 0`
+(`[1]`). Nothing links the root to object 7. -/
 def g1Heap : Heap where
-  lists := fun _ => []
-  objs := fun o p => if (o = 0 || o = 7) && p = "Amount" then some (.num (some 50)) else none
-  next := 0
+  lists := fun r => if r = 0 then [.num (some 1)] else []
+  objs := fun o p =>
+    if (o = 0 || o = 7) && p = "Amount" then some (.num (some 50))
+    else if (o = 0 || o = 7) && p = "Values" then some (.list (some 0))
+    else none
+  next := 1
+
+/-- Object kinds of `g1Heap`: objects 0 and 7 are `Model`s. -/
+def g1Kind (o : ObjId) : Option Ty := if o = 0 || o = 7 then some (.obj "Model") else none
 
 /-- `f().Amount`. -/
 def g1Prog : Program := .expr (.member (.call "f" []) "Amount")
 
-theorem g1Heap_reach : ∀ {n : Node}, Reach modelRoot g1Heap n → n = .obj 0 := by
+theorem g1Heap_conforms : g1Heap.conformsVia Schema.sample g1Kind := by
+  refine ⟨?_, ⟨?_, ?_⟩, by simp [g1Kind, Schema.sample], ?_⟩
+  · exact Heap.sample_conforms.1
+  · intro o p v hv
+    simp only [g1Heap] at hv
+    split at hv
+    · cases hv; trivial
+    · split at hv
+      · cases hv; simp [Value.refBelow, g1Heap]
+      · cases hv
+  · intro r hr x hx
+    simp [g1Heap] at hr
+    subst hr
+    simp [g1Heap] at hx
+    subst hx; trivial
+  · intro o
+    by_cases h07 : (o = 0 || o = 7) = true
+    · simp only [g1Kind, h07, if_true]
+      intro p
+      by_cases ha : p = "Amount"
+      · subst ha
+        simp only [Schema.sample, g1Heap]
+        simp only [if_true, h07, decide_true, Bool.true_and]
+        exact ⟨_, rfl, trivial⟩
+      · by_cases hv : p = "Values"
+        · subst hv
+          simp only [Schema.sample, g1Heap]
+          simp only [if_true, h07, decide_true, Bool.true_and, Bool.and_true]
+          refine ⟨_, rfl, ?_⟩
+          intro x hx
+          simp at hx
+          subst hx; trivial
+        · simp [Schema.sample, g1Heap, ha, hv]
+    · simp only [g1Kind, h07]
+      simp
+
+theorem hostObj_conforms : hostObj.fnConforms g1Kind g1Heap.lists g1Heap.next ∧ hostObj.sigWf := by
+  refine ⟨⟨?_, ?_, ?_, ?_⟩, ?_⟩
+  · intro f tys t args v hs hf
+    simp only [hostObj] at hs hf
+    split at hf
+    · cases hf
+      split at hs
+      · cases hs; simp [Ty.admits, g1Kind]
+      · cases hs
+    · cases hf
+  · intro f args v hf
+    simp only [hostObj] at hf
+    split at hf
+    · cases hf; trivial
+    · cases hf
+  · intro f args e hf
+    simp only [hostObj] at hf
+    split at hf
+    · cases hf
+    · cases hf; exact ⟨f, rfl⟩
+  · intro s p ic e hr
+    simp [hostObj] at hr
+  · intro f ts t hs
+    simp only [hostObj] at hs
+    split at hs
+    · cases hs; rfl
+    · cases hs
+
+theorem g1Heap_reach : ∀ {n : Node}, Reach modelRoot g1Heap n → n = .obj 0 ∨ n = .ref 0 := by
   intro n hn
   induction hn with
-  | root hr => exact hr
-  | @prop o p v n _ hv hnode _ =>
+  | root hr => exact Or.inl hr
+  | @prop o p v n _ hv hnode ih =>
+    rcases ih with h0 | h0 <;> cases h0
     simp only [g1Heap] at hv
     split at hv
     · cases hv; simp [Value.node] at hnode
-    · cases hv
-  | elem _ hx _ _ => simp [g1Heap] at hx
+    · split at hv
+      · cases hv; simp [Value.node] at hnode; exact Or.inr hnode.symm
+      · cases hv
+  | @elem r x n _ hx hnode ih =>
+    rcases ih with h0 | h0 <;> cases h0
+    simp [g1Heap] at hx
+    subst hx; simp [Value.node] at hnode
 
 /-- **G1 counterexample (host objects).** The literal ruling "property reads only on objects
-reachable from the root" is false when a host function returns an object: `f().Amount`
-typechecks and reads `Amount` of object 7, which is not reachable from the model root. This is
-why `G1_capability` counts host results as roots; `G1_capability_rootOnly` recovers the ruling
-for hosts that return no objects or lists. -/
+reachable from the root" is false when a host function returns an object, even under all the
+hypotheses of G10: the heap conforms to `Schema.sample` (objects 0 and 7 are both `Model`s), the
+host conforms to its signatures, and `f() : Model` is well formed. Yet `f().Amount` typechecks
+and reads `Amount` of object 7, which is not reachable from the model root. This is why
+`G1_capability` counts host results as roots; `G1_capability_rootOnly` recovers the ruling for
+hosts that return no objects or lists. -/
 theorem G1_cex_hostObject :
+    g1Heap.conformsVia Schema.sample g1Kind ∧
+    hostObj.fnConforms g1Kind g1Heap.lists g1Heap.next ∧ hostObj.sigWf ∧
     (∃ v st, run hostObj Schema.sample Opts.defImm g1Heap g1Prog = .ok (v, st) ∧
       Effect.readProp 7 "Amount" ∈ st.trace) ∧ ¬ Reach modelRoot g1Heap (.obj 7) := by
-  refine ⟨⟨_, _, rfl, by simp [State.emit]⟩, fun h7 => ?_⟩
-  have := g1Heap_reach h7
-  cases this
+  refine ⟨g1Heap_conforms, hostObj_conforms.1, hostObj_conforms.2,
+    ⟨_, _, rfl, by simp [State.emit]⟩, fun h7 => ?_⟩
+  rcases g1Heap_reach h7 with h | h <;> cases h
+
+/-! ## G2: without conformance, a model list can be written -/
+
+/-- Root `Model` with one dictionary property `D : dict num`. -/
+def g2Schema : Schema where
+  root := "Model"
+  props := fun c p => if c = "Model" && p = "D" then some (.dict .num) else none
+
+/-- `D` is object 1, whose key `"k"` holds **list 0** (`[1]`) although the schema says the
+dictionary holds numbers: the heap does not conform. -/
+def g2Heap : Heap where
+  lists := fun r => if r = 0 then [.num (some 1)] else []
+  objs := fun o p =>
+    if o = 0 && p = "D" then some (.obj (some 1))
+    else if o = 1 && p = "k" then some (.list (some 0))
+    else none
+  next := 1
+
+/-- `D['k'] += 4`. -/
+def g2Prog : Program := .block [.compound (.index (.var "D") (.str "k")) .add (.num 4)]
+
+def g2Opts : Opts := { caseSensitive := true, mutability := .immutable }
+
+/-- The trace of a run (empty after an error). -/
+def traceOf : Except Err (Option Value × State) → Trace
+  | .ok (_, st) => st.trace
+  | .error _ => []
+
+/-- **G2 counterexample (non-conforming heap).** The list half of G2 needs the conformance
+hypotheses of G10. On a heap whose dictionary holds a list where the schema says `num`,
+`D['k'] += 4` under `Immutable` typechecks, and the dictionary read returns the model's list
+uncopied, so `+=` writes list 0 in place. List 0 is reachable from the model root
+(root → `D` → `"k"`). This is a model artifact: in C# a `Dictionary<string, decimal>` cannot hold
+a list, which is exactly what conformance states; `G2_immutable` holds for every conforming
+heap. -/
+theorem G2_cex_nonConforming :
+    ImmutableMode g2Opts g2Prog ∧
+    traceOf (run Host.sample g2Schema g2Opts g2Heap g2Prog) =
+      [.readProp 0 "D", .readProp 1 "k", .writeList 0] ∧
+    listAfter 0 (run Host.sample g2Schema g2Opts g2Heap g2Prog) = [.num (some 1), .num (some 4)] ∧
+    Reach modelRoot g2Heap (.ref 0) := by
+  refine ⟨Or.inl rfl, by decide, by decide, ?_⟩
+  have h1 : Reach modelRoot g2Heap (.obj 1) :=
+    Reach.prop (p := "D") (v := .obj (some 1)) (Reach.root rfl) rfl rfl
+  exact Reach.prop (p := "k") (v := .list (some 0)) h1 rfl rfl
 
 end Simpra

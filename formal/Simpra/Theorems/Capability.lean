@@ -1239,8 +1239,9 @@ mutability, a successful run emits no `writeList r` for a list `r` of the initia
 (`r < heap.next`), and leaves its contents unchanged. A script only holds copies of model lists:
 `copyList` on every property read and host result; dictionary values and list elements are never
 lists (`Ty.propOk`). The conformance hypotheses are needed: a dictionary read returns the stored
-value uncopied, so a heap whose dictionary holds a list where the schema says otherwise would
-hand the script a model list. -/
+value uncopied, so on a heap whose dictionary holds a list where the schema says `num`,
+`D['k'] += 4` writes a model list in place (`G2_cex_nonConforming`, Counterexamples.lean). That
+heap cannot arise in C#, where the dictionary's static type forbids it. -/
 theorem G2_modelListsUntouched (h : Host) (S : Schema) (o : Opts) (heap : Heap) (p : Program)
     (kind : ObjId → Option Ty) (hheap : heap.conformsVia S kind)
     (hhost : h.fnConforms kind heap.lists heap.next) (hsig : h.sigWf)
