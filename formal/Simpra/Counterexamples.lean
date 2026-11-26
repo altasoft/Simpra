@@ -1,6 +1,7 @@
 import Simpra.Theorems.Resources
+import Simpra.Theorems.Capability
 /-!
-# Counterexamples (G5, G6)
+# Counterexamples (G1, G5, G6)
 
 Concrete programs that refute a bound one might expect. Each one typechecks, so it is a program
 the C# library accepts and runs.
@@ -207,5 +208,46 @@ theorem G6_cex_repeat (h : Host) (S : Schema) (o : Opts) (heap : Heap) (k : Nat)
   have hx : "x".length = 1 := rfl
   simp [binOp, Value.unify, Value.isUntyped, hint, ret, resultSize, Value.size, hk0,
     length_join_replicate, hx]
+
+/-! ## G1: host functions widen the reachable set -/
+
+/-- A host whose function `f()` returns object 7 (declared as a `Model`). -/
+def hostObj : Host where
+  fn := fun f _ => if f = "f" then .ok (.obj (some 7)) else .error (.hostThrew f)
+  regex := fun _ _ _ => .ok false
+  culture := ⟨"invariant"⟩
+  fnSig := fun f ts => if f = "f" && ts == [] then some (.obj "Model") else none
+
+/-- Root object 0 and object 7 both have `Amount`; nothing links the root to object 7. -/
+def g1Heap : Heap where
+  lists := fun _ => []
+  objs := fun o p => if (o = 0 || o = 7) && p = "Amount" then some (.num (some 50)) else none
+  next := 0
+
+/-- `f().Amount`. -/
+def g1Prog : Program := .expr (.member (.call "f" []) "Amount")
+
+theorem g1Heap_reach : ∀ {n : Node}, Reach modelRoot g1Heap n → n = .obj 0 := by
+  intro n hn
+  induction hn with
+  | root hr => exact hr
+  | @prop o p v n _ hv hnode _ =>
+    simp only [g1Heap] at hv
+    split at hv
+    · cases hv; simp [Value.node] at hnode
+    · cases hv
+  | elem _ hx _ _ => simp [g1Heap] at hx
+
+/-- **G1 counterexample (host objects).** The literal ruling "property reads only on objects
+reachable from the root" is false when a host function returns an object: `f().Amount`
+typechecks and reads `Amount` of object 7, which is not reachable from the model root. This is
+why `G1_capability` counts host results as roots; `G1_capability_rootOnly` recovers the ruling
+for hosts that return no objects or lists. -/
+theorem G1_cex_hostObject :
+    (∃ v st, run hostObj Schema.sample Opts.defImm g1Heap g1Prog = .ok (v, st) ∧
+      Effect.readProp 7 "Amount" ∈ st.trace) ∧ ¬ Reach modelRoot g1Heap (.obj 7) := by
+  refine ⟨⟨_, _, rfl, by simp [State.emit]⟩, fun h7 => ?_⟩
+  have := g1Heap_reach h7
+  cases this
 
 end Simpra
