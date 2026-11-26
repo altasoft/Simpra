@@ -51,6 +51,12 @@ theorem mem_listExcept {x : Value} {a b : List Value} (h : x ∈ listExcept a b)
 theorem mem_listIntersect {x : Value} {a b : List Value} (h : x ∈ listIntersect a b) : x ∈ a :=
   (List.mem_filter.mp (mem_distinctBy h)).1
 
+@[simp] theorem Except.map_error' {α β} (f : α → β) (e : Err) :
+    (f <$> (Except.error e : Except Err α)) = Except.error e := rfl
+
+@[simp] theorem Except.map_ok' {α β} (f : α → β) (a : α) :
+    (f <$> (Except.ok a : Except Err α)) = Except.ok (f a) := rfl
+
 @[simp] theorem throw_eq {α} (e : Err) : (throw e : Except Err α) = Except.error e := rfl
 
 @[simp] theorem BinOp.beq_self (o : BinOp) : (o == o) = true := by cases o <;> rfl

@@ -12,3 +12,7 @@ import Simpra.Tests.TypeTests
 import Simpra.Theorems.Basic
 import Simpra.Theorems.Ops
 import Simpra.Theorems.ExprSound
+import Simpra.Theorems.TcFacts
+import Simpra.Theorems.StmtSound
+import Simpra.Theorems.BlockSound
+import Simpra.Theorems.Soundness
