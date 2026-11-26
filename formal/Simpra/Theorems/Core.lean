@@ -244,18 +244,26 @@ theorem G15_listIndexOutOfRange (rf : Option Ref) (ix : Option Dec) (miss : Valu
   simp only [indexRead, hi, Except.ok_bind', if_neg hout, htyped, Bool.not_false, if_true]
   rfl
 
-/-- **G15 (dictionary read).** A dictionary read with a present key never fails: a missing key
-reads as `miss`, and a null dictionary reads as `miss`. `miss` is the value of a read with no
-underlying value (`staticNullRead`); its value is `G15_dictRead_value`. -/
-theorem G15_dictRead (o : ObjId) (k : String) (miss : Value) (st : State) :
+/-- **G15 (dictionary read).** Restated in Task 7b to match C#
+(`ErrorWhitelistTests.Finding_G15_MissingKeyOfValueTypeDictionary_IsPresentDefault`). A
+dictionary read with a present key never fails: a missing key reads as `miss`, and a null
+dictionary reads as `miss`. `miss` is the value of a read with no underlying value
+(`staticNullRead`); under the static typing in the state, for `e : dict v vt` it is
+`v.nullRead vt`: the **present** `default(V)` (0, false, `DateTime.MinValue`) when `V` is a
+non-nullable .NET value type, the missing value of `v` otherwise. The evaluation-level form is
+`G15_dictRead_value`. -/
+theorem G15_dictRead (h : Host) (o : ObjId) (k : String) (miss : Value) (st : State) :
     (∃ v st', indexRead (.obj (some o)) (.str (some k)) miss st = .ok (v, st')) ∧
-    (∀ iv, indexRead (.obj none) iv miss st = .ok (miss, st)) := by
-  refine ⟨?_, fun iv => ?_⟩
+    (∀ iv, indexRead (.obj none) iv miss st = .ok (miss, st)) ∧
+    (∀ e i v vt, tcExpr h st.schema st.tys e = .ok (.dict v vt) →
+      staticNullRead h (.index e i) st = v.nullRead vt) := by
+  refine ⟨?_, fun iv => ?_, fun e i v vt hty => ?_⟩
   · simp only [indexRead]
     split
     · exact ⟨_, _, rfl⟩
     · exact ⟨_, _, rfl⟩
   · cases iv <;> rfl
+  · simp [staticNullRead, staticTy, hty]
 
 /-- **G15 (dictionary read, value).** Restated in Task 7b to match C#
 (`ErrorWhitelistTests.Finding_G15_MissingKeyOfValueTypeDictionary_IsPresentDefault`). Under the
