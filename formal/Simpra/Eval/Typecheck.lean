@@ -8,10 +8,10 @@ failure is in code that would never run. Three kinds of failure come out of it:
 * `SimpraException` (`.compile`): an identifier or function is not found, an operator or
   method is not found (`CallBuiltin*Method`, tools.cs:122-140), a mutability violation, or a
   `$mutable on` that is not allowed.
-* `InvalidOperationException` (`.unlisted`): an `Expression` factory rejects the operand types
+* `InvalidOperationException` (`.reject`): an `Expression` factory rejects the operand types
   (`Convert`, `Negate`, `Not`, `GreaterThan`, `NewArrayInit`, …). An empty `[]` and indexing
   into a non-indexable type also give this.
-* `ArgumentException` (`.unlisted`): the two branches of an `Expression.Condition` have
+* `ArgumentException` (`.reject`): the two branches of an `Expression.Condition` have
   different types; `Expression.Property` names a missing property; `Expression.Assign` targets
   something that is not writeable.
 
@@ -30,8 +30,8 @@ partial files; paths are relative to `src/AltaSoft.Simpra/`.
 -/
 namespace Simpra
 
-private def ioe {α} : Except Err α := .error (.unlisted "InvalidOperationException")
-private def argEx {α} : Except Err α := .error (.unlisted "ArgumentException")
+private def ioe {α} : Except Err α := .error (.reject "InvalidOperationException")
+private def argEx {α} : Except Err α := .error (.reject "ArgumentException")
 private def notFound {α} (what : String) : Except Err α := .error (.compile s!"Method/operator not found: {what}")
 
 /-! ### Operator and method tables
@@ -485,11 +485,45 @@ def typecheck (h : Host) (S : Schema) (o : Opts) : Program → Except Err (List 
 
 /-! ### Conformance (assumed by the soundness theorems of Task 4b) -/
 
-/-- The heap matches the schema. `kind` gives every typed heap object its static type
-(`obj c` or `dict v`). The root object 0 has the root class. An object of class `c` has
-exactly the properties `S.props c` declares, each holding a value of the declared type. A
-dictionary's entries have its value type. -/
+/-- A property type that the schema may declare. It excludes `rbool` (a `bool` property reads
+as SimpraBool) and lists of lists (rejected, see `Ty.isNestedList`). UNVERIFIED: a dictionary's
+values are not converted to lists (`convertLists = false`, cs:600), so list-valued
+dictionaries are excluded as well. -/
+def Ty.propOk : Ty → Bool
+  | .num | .str | .bool | .date | .obj _ => true
+  | .rbool => false
+  | .list t => (match t with | .list _ => false | _ => true) && t.propOk
+  | .dict v => (match v with | .list _ => false | _ => true) && v.propOk
+
+/-- Schema well-formedness: every declared property type is `propOk`. The root class's
+existence is part of `Heap.conforms`: object 0 has class `S.root` and exactly its properties. -/
+def Schema.wf (S : Schema) : Prop :=
+  ∀ c p t, S.props c p = some t → t.propOk = true
+
+/-- A value whose list reference, if it has one, is below `n`. -/
+def Value.refBelow (n : Ref) : Value → Prop
+  | .list (some r) => r < n
+  | _ => True
+
+/-- Allocation freshness: every list reference reachable from object properties, or from the
+contents of an allocated list (`r < next`), is below `next`. So `next` is always fresh. -/
+def Heap.fresh (hp : Heap) : Prop :=
+  (∀ o p v, hp.objs o p = some v → v.refBelow hp.next) ∧
+  (∀ r, r < hp.next → ∀ x, x ∈ hp.lists r → x.refBelow hp.next)
+
+/-- `Heap.fresh` extended to the local variables. -/
+def State.fresh (st : State) : Prop :=
+  st.heap.fresh ∧ ∀ x v, (x, v) ∈ st.env → v.refBelow st.heap.next
+
+/-- The heap matches the schema. It has three parts:
+* the schema is well formed;
+* references are fresh;
+* there is a `kind` giving every typed heap object its static type (`obj c` or `dict v`). The
+  root object 0 has the root class. An object of class `c` has exactly the properties
+  `S.props c` declares, each holding a value of the declared type. A dictionary's entries
+  have its value type. -/
 def Heap.conforms (S : Schema) (hp : Heap) : Prop :=
+  S.wf ∧ hp.fresh ∧
   ∃ kind : ObjId → Option Ty, kind 0 = some (.obj S.root) ∧
     ∀ o, match kind o with
       | some (.obj c) =>
@@ -499,24 +533,67 @@ def Heap.conforms (S : Schema) (hp : Heap) : Prop :=
       | some (.dict t) => ∀ k v, hp.objs o k = some v → t.admits kind hp.lists v
       | _ => True
 
-/-- Host functions return values of their declared result type (relative to a heap typing). -/
-def Host.fnConforms (h : Host) (kind : ObjId → Option Ty) (lists : Ref → List Value) : Prop :=
-  ∀ f tys t args v, h.fnSig f tys = some t → h.fn f args = .ok v → t.admits kind lists v
+/-- Host behaviour that the soundness theorems assume, relative to a heap typing (`kind`,
+`lists`) and the allocation frontier `next`:
+* results have the declared result type, and their list reference is not fresh;
+* a host function fails only with `hostThrew` (any other C# exception is wrapped or out of
+  scope);
+* the regex fails only with `regexTimeout` or the run-time `RegexParseException` of an
+  invalid pattern (controller run: `'abc' matches '['`). -/
+def Host.fnConforms (h : Host) (kind : ObjId → Option Ty) (lists : Ref → List Value) (next : Ref) : Prop :=
+  (∀ f tys t args v, h.fnSig f tys = some t → h.fn f args = .ok v → t.admits kind lists v) ∧
+  (∀ f args v, h.fn f args = .ok v → v.refBelow next) ∧
+  (∀ f args e, h.fn f args = .error e → ∃ n, e = .hostThrew n) ∧
+  (∀ s p ic e, h.regex s p ic = .error e → e = .regexTimeout ∨ e = .unlisted "RegexParseException")
+
+theorem Host.sample_fnConforms (kind : ObjId → Option Ty) (lists : Ref → List Value) (next : Ref) :
+    Host.sample.fnConforms kind lists next := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro f tys t args v _ hfn
+    simp [Host.sample] at hfn
+  · intro f args v hfn
+    simp [Host.sample] at hfn
+  · intro f args e hfn
+    simp [Host.sample] at hfn
+    exact ⟨f, hfn.symm⟩
+  · intro s p ic e hr
+    simp [Host.sample] at hr
 
 theorem Heap.sample_conforms : Heap.sample.conforms Schema.sample := by
-  refine ⟨fun o => if o = 0 then some (.obj "Model") else none, by simp [Schema.sample], ?_⟩
-  intro o
-  by_cases h0 : o = 0
-  · subst h0
-    simp only [if_true]
-    intro p
-    by_cases ha : p = "Amount"
-    · subst ha
-      simp [Schema.sample, Heap.sample, Ty.admits]
-    · by_cases hv : p = "Values"
-      · subst hv
+  refine ⟨?_, ?_, ?_⟩
+  · intro c p t hp
+    simp only [Schema.sample] at hp
+    split at hp
+    · cases hp; rfl
+    · split at hp
+      · cases hp; rfl
+      · cases hp
+  · refine ⟨?_, ?_⟩
+    · intro o p v hv
+      simp only [Heap.sample] at hv
+      split at hv
+      · cases hv; trivial
+      · split at hv
+        · cases hv; simp [Value.refBelow, Heap.sample]
+        · cases hv
+    · intro r hr x hx
+      simp [Heap.sample] at hr
+      subst hr
+      simp [Heap.sample] at hx
+      rcases hx with rfl | rfl | rfl <;> trivial
+  · refine ⟨fun o => if o = 0 then some (.obj "Model") else none, by simp [Schema.sample], ?_⟩
+    intro o
+    by_cases h0 : o = 0
+    · subst h0
+      simp only [if_true]
+      intro p
+      by_cases ha : p = "Amount"
+      · subst ha
         simp [Schema.sample, Heap.sample, Ty.admits]
-      · simp [Schema.sample, Heap.sample, ha, hv]
-  · simp [h0]
+      · by_cases hv : p = "Values"
+        · subst hv
+          simp [Schema.sample, Heap.sample, Ty.admits]
+        · simp [Schema.sample, Heap.sample, ha, hv]
+    · simp [h0]
 
 end Simpra

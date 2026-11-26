@@ -106,7 +106,7 @@ def goN (ss : List Stmt) : Res := run Host.sample nestSchema immut nestHeap (.bl
 #guard isCompile (goN [.assign (.member (.index (.var "Items") (.num 1)) "Name") (.str "x")])
 #guard isCompile (goN [.letDecl "c" (.var "Child"), .assign (.member (.var "c") "Name") (.str "x")])
 -- D['a'] = 'x' on a Dictionary property → ArgumentException at compile time ("not writeable")
-#guard errOf (goN [.assign (.index (.var "D") (.str "a")) (.str "x")]) == some (.unlisted "ArgumentException")
+#guard errOf (goN [.assign (.index (.var "D") (.str "a")) (.str "x")]) == some (.reject "ArgumentException")
 -- Amount = 1 under immutable
 #guard isCompile (goB immut [.assign (.var "Amount") (.num 1)])
 -- when false then 1 else 2 end
@@ -233,14 +233,14 @@ def goM (e : Expr) : Res := run Host.sample missingSchema immut missingHeap (.ex
 #guard retVal (goE (.call "substring" [.str "hello", .num 2, .num 3])) == some (str "ell")
 #guard retVal (goE (.call "substring" [.str "hello", .num 0, .num 99])) == some (str "hello")
 #guard retVal (goE (.call "number" [.str " 1,234.5 "])) == some (.num (some (Dec.ofFrac 2469 2)))
-#guard errOf (goE (.call "number" [.str "abc"])) == some (.badConversion "number")
+#guard errOf (goE (.call "number" [.str "abc"])) == some (.unlisted "FormatException")
 #guard retVal (goE (.call "string" [.num (Dec.ofFrac 3 2)])) == some (str "1.5")
 #guard retVal (goE (.call "string" [.bool true])) == some (str "True")
 -- unknown function goes to the host; Host.sample throws
 #guard errOf (goE (.call "foo" [])) == some (.hostThrew "foo")
 
 -- ── Findings / compile-time rejects ──
-#guard errOf (goE (.list [])) == some (.unlisted "InvalidOperationException")
+#guard errOf (goE (.list [])) == some (.reject "InvalidOperationException")
 #guard isCompile (goE (.index (.str "abc") (.num 1)))
 #guard errOf (goB immut [.assign (.index (.var "Values") (.num 9)) (.num 1)]) == some (.unlisted "ArgumentOutOfRangeException")
 
@@ -462,7 +462,7 @@ def spikeSchema : Schema where
     else if c = "Item" && p = "Name" then some .str
     else none
 def sp (ss : List Stmt) : Res := run Host.sample spikeSchema immut spikeHeap (.block ss)
-def ioe : Option Err := some (.unlisted "InvalidOperationException")
+def ioe : Option Err := some (.reject "InvalidOperationException")
 -- `return not 5`, `return -'a'` → InvalidOperationException
 #guard errOf (sp [.ret (.unary .not (.num 5))]) == ioe
 #guard errOf (sp [.ret (.unary .neg (.str "a"))]) == ioe
@@ -479,7 +479,7 @@ def ioe : Option Err := some (.unlisted "InvalidOperationException")
 #guard isCompile (sp [.ret (.cmp .lt (.str "a") (.num 1))])
 -- `Upper(1) = 2`: a call is not a writeable target → ArgumentException. `Host.sample` declares
 -- `Upper(num) : num`; without it C# throws SimpraException first (guarded in TypeTests).
-#guard errOf (sp [.assign (.call "Upper" [.num 1]) (.num 2)]) == some (.unlisted "ArgumentException")
+#guard errOf (sp [.assign (.call "Upper" [.num 1]) (.num 2)]) == some (.reject "ArgumentException")
 -- `if true then else end; return 1` → 1
 #guard retVal (sp [.ifElse [(.bool true, [])] (some []), .ret (.num 1)]) == some (num 1)
 -- `Ccy in ['USD']` with null string → false; `Child.Name in ['USD']` with null Child → false

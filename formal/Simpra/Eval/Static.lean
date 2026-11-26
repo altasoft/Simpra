@@ -56,13 +56,13 @@ structure CState where
 
 mutual
 /-- Identifier resolution (SimpraParserVisitor.cs:518-548) and the empty array literal, which
-throws `InvalidOperationException` at compile time (tools.cs:499-500, unlisted). -/
+throws `InvalidOperationException` at compile time (tools.cs:499-500): `.reject`. -/
 def checkExpr (root : String → Bool) (vars : List String) : Expr → Except Err Unit
   | .var x =>
     if root x || vars.contains x then .ok ()
     else .error (.compile s!"Identifier '{x}' not found. Neither property of a model nor local variable")
   | .bool _ | .num _ | .str _ => .ok ()
-  | .list [] => .error (Err.unlisted "InvalidOperationException")
+  | .list [] => .error (Err.reject "InvalidOperationException")
   | .list es => checkExprs root vars es
   | .call _ args => checkExprs root vars args
   | .member e _ | .hasValue e | .unary _ e | .percent e => checkExpr root vars e
@@ -115,7 +115,7 @@ def checkStmt (root : String → Bool) : Stmt → CState → Except Err CState
     -- `f(x) = 1`: `Expression.Assign` on a call → ArgumentException "Expression must be
     -- writeable". (If `f` does not resolve, C# throws SimpraException first while visiting the
     -- call; `typecheck` models that through `Host.fnSig`.)
-    if lhs matches .call _ _ then throw (.unlisted "ArgumentException")
+    if lhs matches .call _ _ then throw (.reject "ArgumentException")
     pure cs
   | .ret e, cs => do
     checkExpr root cs.vars e

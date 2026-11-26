@@ -28,6 +28,7 @@ def tSchema : Schema where
       else if p = "NullChild" then some (.obj "Item")
       else if p = "Items" then some (.list (.obj "Item"))
       else if p = "D" then some (.dict .str)
+      else if p = "NullStr" then some .str
       else none
     else if c = "Item" then
       if p = "Name" then some .str else none
@@ -46,6 +47,7 @@ def tHeap : Heap where
       else if p = "NullChild" then some (.obj none)
       else if p = "Items" then some (.list (some 1))
       else if p = "D" then some (.obj (some 2))
+      else if p = "NullStr" then some (.str none)
       else none
     else if o = 1 then (if p = "Name" then some (.str (some "c")) else none)
     else if o = 2 then (if p = "a" then some (.str (some "x")) else none)
@@ -84,8 +86,8 @@ def retVal (r : Res) : Option Value :=
   | .ok (v, _) => v
   | .error _ => none
 
-def ioe : Option Err := some (.unlisted "InvalidOperationException")
-def argEx : Option Err := some (.unlisted "ArgumentException")
+def ioe : Option Err := some (.reject "InvalidOperationException")
+def argEx : Option Err := some (.reject "ArgumentException")
 def num (n : Nat) : Value := .num (some (Dec.ofNat n))
 def bool (b : Bool) : Value := .bool (some b)
 def str (s : String) : Value := .str (some s)
@@ -247,12 +249,12 @@ def rtrue : Expr := .binary .is (.num 1) (.num 1)
 -- ── Controller runs of the real library (DefaultMutable) and evaluator agreement ──
 -- Every program below that typechecks runs without a type error (`exprErr`/`typeErr`).
 def goD (ss : List Stmt) : Res := go defMut ss
-/-- True when `run` does not fail with a type reject (`.compile` or IOE/ArgumentException). -/
+/-- True when `run` does not fail with a compile-time error (`.compile` or `.reject`);
+run-time errors, `.unlisted` included, are fine. -/
 def noTypeErr (r : Res) : Bool :=
   match r with
   | .error (.compile _) => false
-  | .error (.unlisted "InvalidOperationException") => false
-  | .error (.unlisted "ArgumentException") => false
+  | .error (.reject _) => false
   | _ => true
 -- `(1 is 1) < 5` → ArgumentException at compile time (`Boolean.CompareTo(Object)`)
 #guard errOf (goD [.ret (.cmp .lt rtrue (.num 5))]) == argEx
@@ -314,5 +316,42 @@ def listOut (r : Res) : Option (List Value) :=
 -- a variable declared in an unreached branch reads as its typed default
 #guard retVal (goD [.ifElse [(.bool false, [.letDecl "s" (.str "a")])] none,
   .ret (.binary .is (.var "s") (.var "s"))]) == some (bool true)
+
+-- ── Run-time exception kinds (controller runs) ──
+def unl (e : String) : Option Err := some (.unlisted e)
+-- `let a = [1]; let b = a / a; return 1` → run-time InvalidOperationException; unreached → 1
+#guard errOf (goI [.letDecl "a" (.list [.num 1]), .letDecl "b" (.binary .div (.var "a") (.var "a")), .ret (.num 1)])
+  == unl "InvalidOperationException"
+#guard retVal (goI [.ifElse [(.bool false, [.letDecl "a" (.list [.num 1]),
+  .letDecl "b" (.binary .div (.var "a") (.var "a"))])] none, .ret (.num 1)]) == some (num 1)
+#guard noTypeErr (goI [.ret (.binary .div (.var "Values") (.var "Values"))])
+#guard errOf (goI [.ret (.binary .div (.var "Values") (.var "Values"))]) == unl "InvalidOperationException"
+-- round(1.5, 100), round(1.5, -1) → ArgumentOutOfRangeException
+#guard errOf (goE (.call "round" [.num (Dec.ofFrac 3 2), .num 100])) == unl "ArgumentOutOfRangeException"
+#guard errOf (goE (.call "round" [.num (Dec.ofFrac 3 2), .unary .neg (.num 1)])) == unl "ArgumentOutOfRangeException"
+-- number('abc'), date('x') → FormatException
+#guard errOf (goE (.call "number" [.str "abc"])) == unl "FormatException"
+#guard errOf (goE (.call "date" [.str "x"])) == unl "FormatException"
+-- D[NullStr] → ArgumentNullException
+#guard errOf (goE (.index (.var "D") (.var "NullStr"))) == unl "ArgumentNullException"
+-- 'abc' matches '[' → RegexParseException (the host regex reports it); null operand → False
+def rxHost : Host := { noFns with regex := fun _ p _ => if p = "[" then .error (.unlisted "RegexParseException") else .ok true }
+#guard errOf (run rxHost tSchema immut tHeap (.expr (.binary .matches (.str "abc") (.str "[")))) == unl "RegexParseException"
+#guard retVal (run rxHost tSchema immut tHeap (.expr (.binary .matches (.var "NullStr") (.str "a")))) == some (bool false)
+#guard retVal (run rxHost tSchema immut tHeap (.expr (.binary .matches (.str "a") (.var "NullStr")))) == some (bool false)
+#guard retVal (goE (.binary .like (.var "NullStr") (.str "%"))) == some (bool false)
+#guard retVal (goE (.binary .like (.str "a") (.var "NullStr"))) == some (bool false)
+-- substring('abc',0) → 'a'; ('abc',5) → ''; ('abc',2,99) → 'bc'; ('abc',-1,1) → 'a'
+#guard retVal (goE (.call "substring" [.str "abc", .num 0])) == some (str "a")
+#guard retVal (goE (.call "substring" [.str "abc", .num 5])) == some (str "")
+#guard retVal (goE (.call "substring" [.str "abc", .num 2, .num 99])) == some (str "bc")
+#guard retVal (goE (.call "substring" [.str "abc", .unary .neg (.num 1), .num 1])) == some (str "a")
+-- a = [10, 20]: a[0.5] → out of range (missing, reads as 0); a[1.9] → 10; a[-0.5] → out of range
+def a1020 : Expr := .list [.num 10, .num 20]
+#guard retVal (goE (.index a1020 (.num (Dec.ofFrac 1 2)))) == some (.num none)
+#guard retVal (goE (.index a1020 (.num (Dec.ofFrac 19 10)))) == some (num 10)
+#guard retVal (goE (.index a1020 (.unary .neg (.num (Dec.ofFrac 1 2))))) == some (.num none)
+-- `1 += 2; return 1` → 1
+#guard retVal (goI [.compound (.num 1) .add (.num 2), .ret (.num 1)]) == some (num 1)
 
 end Simpra.TypeTests

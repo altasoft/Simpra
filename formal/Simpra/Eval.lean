@@ -23,12 +23,16 @@ Big-step evaluator mirroring the C# runtime (the expression tree built by
   Its own type rejects are kept, with the C# exception kind:
   - a `CallBuiltin*Method` miss is a `SimpraException` → `.compile` (`typeErr`);
   - an `Expression` factory failure (`Convert`, `Negate`, `Not`, `GreaterThan`,
-    `NewArrayInit`, …) is an `InvalidOperationException` → `.unlisted` (`exprErr`).
+    `NewArrayInit`, …) is a compile-time `InvalidOperationException`/`ArgumentException` →
+    `.reject` (`exprErr`).
 
   Under `run`, on a conforming heap and host (`Heap.conforms`, `Host.fnConforms`), a program
   that typechecks is not known to reach any of them. Tests/TypeTests.lean has the agreement
-  guards. `evalProgram`, which has no static phase and is kept for the Task 4b proofs, can
-  reach them.
+  guards. `evalProgram` (the Task 3 pipeline, `check` + evaluation, with no static types and an
+  untyped initial environment) can reach them when evaluation reaches a type error. In that
+  case it reports the same `.compile`/`.reject` that C# would have raised at compile time.
+* Run-time C# exceptions outside the whitelist are `.unlisted` (list `/`, out-of-range index
+  write, a null member write, a null dictionary key, `FormatException` from `number`/`date`, …).
 * Missing values ("no value") do not propagate through operators: operators read `.Value`,
   i.e. the type default (0, "", false, MinValue) and return a present result
   (Types/SimpraNumber.cs:85-88, SimpraString.cs:36, SimpraBool.cs:38-41).
@@ -44,7 +48,7 @@ private def retBool (b : Bool) (st : State) : EvalM := .ok (.bool (some b), st)
 /-- `CallBuiltinStaticMethod`/`CallBuiltinInstanceMethod` miss: `SimpraException` (tools.cs:122-140). -/
 private def typeErr {α} (what : String) : Except Err α := .error (.compile s!"Method/operator not found: {what}")
 /-- An `Expression` factory rejecting operand types at compile time. -/
-private def exprErr {α} (exn : String := "InvalidOperationException") : Except Err α := .error (.unlisted exn)
+private def exprErr {α} (exn : String := "InvalidOperationException") : Except Err α := .error (.reject exn)
 
 /-- The static type of `e` under the typing `run` recorded in the state (`typecheck`'s
 `tcExpr`), if there is one. -/
@@ -386,18 +390,19 @@ def callFn (h : Host) (f : String) (args : List Value) (builtin? : Option Bool) 
   | "string", [.num a] => ret (.str (a.map fmtDec)) st
   | "string", [.bool b] => ret (.str (b.map fmtBool)) st
   | "string", [.date d] => ret (.str (d.map fmtDate)) st
-  -- :34-35 decimal.Parse(InvariantCulture): FormatException → badConversion
+  -- :34-35 decimal.Parse(InvariantCulture): FormatException (run time, unlisted; controller
+  -- run: `number('abc')`)
   | "number", [.str none] => ret (.num none) st
   | "number", [.str (some s)] =>
     match parseNumber s with
-    | none => .error (.badConversion "number")
+    | none => .error (.unlisted "FormatException")
     | some q => do ret (← checkedNum q) st
   | "number", [.bool b] => ret (.num (b.map fun x => if x then 1 else 0)) st
   -- :37 DateTime.Parse(InvariantCulture)
   | "date", [.str none] => ret (.date none) st
   | "date", [.str (some s)] =>
     match parseDate s with
-    | none => .error (.badConversion "date")
+    | none => .error (.unlisted "FormatException") -- controller run: `date('x')`
     | some t => ret (.date (some t)) st
   -- :13-14 / Types/SimpraString.cs:66-90; missing input passes through
   | "substring", [.str none, .num _] | "substring", [.str none, .num _, .num _] => ret (.str none) st
@@ -417,7 +422,7 @@ def evalExpr (h : Host) : Expr → State → EvalM
     -- NewSimpraList (tools.cs:496-516): element type of the first element.
     let (vs, st) ← evalList h es st
     match vs with
-    | [] => .error (Err.unlisted "InvalidOperationException")
+    | [] => .error (Err.reject "InvalidOperationException")
     | v :: _ =>
       if allSame v vs then newList vs st
       -- Expression.NewArrayInit: InvalidOperationException (controller run: `[1, 'a']`)
@@ -573,10 +578,10 @@ def execAssign (h : Host) (lhs rhs : Expr) (st : State) : Except Err State :=
     -- Dictionary (interop object) indexer target: `Expression.Assign` on the
     -- `TryGetValue` block throws ArgumentException "Expression must be writeable" at compile
     -- time (confirmed against the real library by the controller).
-    | .obj (some _), _ => .error (.unlisted "ArgumentException")
+    | .obj (some _), _ => .error (.reject "ArgumentException")
     | _, _ => exprErr -- VisitIndexAccess / Expression.Convert (SimpraParserVisitor.cs:296-304)
   -- e.g. `f(x) = 1`: `Expression.Assign` on a call → ArgumentException (not writeable).
-  | _ => .error (.unlisted "ArgumentException")
+  | _ => .error (.reject "ArgumentException")
 
 /-- `+=` / `-=` (binary.cs:94-104): `left.AddAndAssign(right)` with no mutability check. The
 struct method mutates the variable in place only when `left` is a local variable (an
@@ -703,7 +708,13 @@ end
 /-- Evaluate a program on an initial heap (root model object = `ObjId 0`) **without the static
 phase**: only the scoping/mutability pass `check`, then evaluation. Declared variables start as
 the untyped missing value. A block without `return` yields `none` (`default(TResult)`, cs:61).
-This is the Task 3 evaluator entry, kept so that Task 4b can relate it to `typecheck`. -/
+This is the Task 3 pipeline, kept so that Task 4b can relate it to `typecheck`. The evaluator it
+calls has changed since Task 3:
+* the error kinds (`.reject` for compile-time Expression-factory rejects; `FormatException`);
+* dictionary reads;
+* `Value.unify` only unifies with a scalar;
+* `State.schema`/`tys` are empty here, so `staticMissing` and built-in dispatch fall back to
+  the run-time values (the untyped `.obj none`). -/
 def evalProgram (h : Host) (o : Opts) (heap : Heap) (p : Program) : Except Err (Option Value × State) := do
   let opts := ActiveOpts.ofOpts o
   let vars ← check (fun x => (heap.objs 0 x).isSome) opts p
