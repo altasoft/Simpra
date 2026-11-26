@@ -78,13 +78,14 @@ def opts : Opts := { caseSensitive := true, mutability := .immutable }
 def go (p : Program) : Except Err (Option Value × State) :=
   run Host.sample Schema.corpus opts Heap.corpus p
 
-/-- What a corpus program yields. `missing` is a Simpra value with `HasValue = false`;
+/-- What a corpus program yields. `missing k` is a Simpra value of kind `k` (`"number"`,
+`"string"` or `"bool"`) with `HasValue = false`;
 `noValue` is a block without `return` (`default(TResult)`). -/
 inductive Expect where
   | num (q : Dec)
   | str (s : String)
   | bool (b : Bool)
-  | missing
+  | missing (kind : String)
   | noValue
   | err (e : Err)
   deriving Repr
@@ -109,8 +110,9 @@ def observe (r : Except Err (Option Value × State)) : Option Expect :=
   | .ok (some (.num (some q)), _) => some (.num q)
   | .ok (some (.str (some s)), _) => some (.str s)
   | .ok (some (.bool (some b)), _) => some (.bool b)
-  | .ok (some (.num none), _) | .ok (some (.str none), _) | .ok (some (.bool none), _) =>
-    some .missing
+  | .ok (some (.num none), _) => some (.missing "number")
+  | .ok (some (.str none), _) => some (.missing "string")
+  | .ok (some (.bool none), _) => some (.missing "bool")
   | .ok _ => none
 
 /-- Agreement with an expectation. A `compile` error matches on the constructor only (the
@@ -119,7 +121,7 @@ def Expect.matches : Expect → Option Expect → Bool
   | .num a, some (.num b) => a == b
   | .str a, some (.str b) => a == b
   | .bool a, some (.bool b) => a == b
-  | .missing, some .missing => true
+  | .missing a, some (.missing b) => a == b
   | .noValue, some .noValue => true
   | .err (.compile _), some (.err (.compile _)) => true
   | .err a, some (.err b) => a == b
@@ -149,8 +151,8 @@ def corpus : List Entry := [
   ⟨"let_compound", .block [.letDecl "x" (n 10), .compound (v "x") .add (n 5), .ret (v "x")], .num 15⟩,
   -- Task 3: list index is 1-based; 0 and past-the-end give a missing number
   ⟨"index_first", .block [.letDecl "l" (nums [10, 20, 30]), .ret (.index (v "l") (n 1))], .num 10⟩,
-  ⟨"index_zero", .block [.letDecl "l" (nums [10, 20, 30]), .ret (.index (v "l") (n 0))], .missing⟩,
-  ⟨"index_past_end", .block [.letDecl "l" (nums [10, 20, 30]), .ret (.index (v "l") (n 4))], .missing⟩,
+  ⟨"index_zero", .block [.letDecl "l" (nums [10, 20, 30]), .ret (.index (v "l") (n 0))], .missing "number"⟩,
+  ⟨"index_past_end", .block [.letDecl "l" (nums [10, 20, 30]), .ret (.index (v "l") (n 4))], .missing "number"⟩,
   -- Task 3: model list reads are copies
   ⟨"model_list_copy", .block [.letDecl "l" (v "Values"), .compound (v "l") .add (n 4),
     .ret (call "length" [v "Values"])], .num 3⟩,
@@ -303,7 +305,7 @@ def Expect.toJson : Expect → String
   | .num q => "{ \"number\": " ++ jsonStr (Dec.toDecimalString q) ++ " }"
   | .str s => "{ \"string\": " ++ jsonStr s ++ " }"
   | .bool b => "{ \"bool\": " ++ toString b ++ " }"
-  | .missing => "{ \"missing\": true }"
+  | .missing k => "{ \"missing\": " ++ jsonStr k ++ " }"
   | .noValue => "null"
   | .err e =>
     match e with

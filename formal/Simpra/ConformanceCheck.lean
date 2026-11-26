@@ -3,8 +3,8 @@ import Simpra.Conformance
 namespace Simpra.Conformance
 
 /-- `formal/corpus/expected.json` must be exactly `expectedJson` (up to line endings): elaborating
-this module fails when the two drift apart. Lake elaborates with the package directory (`formal/`)
-as the working directory. Lake does not track `expected.json`, so after editing only that file
+this module fails when the two drift apart. The path is relative, so build from `formal/`
+(`cd formal && lake build`). Lake does not track `expected.json`, so after editing only that file
 re-check with `lake env lean Simpra/ConformanceCheck.lean`. To regenerate the file (this module is
 separate from `Simpra.Conformance` so that a stale file does not block it), run `lake env lean`
 on a file containing `import Simpra.Conformance` and

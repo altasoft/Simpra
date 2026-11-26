@@ -121,9 +121,9 @@ namespace AltaSoft.Simpra.Tests.Safety
             var typeName = result.GetType().Name;
             var text = result.ToString();
 
-            if (expected.TryGetProperty("missing", out _))
+            if (expected.TryGetProperty("missing", out var kind))
             {
-                Assert.StartsWith("Simpra", typeName, StringComparison.Ordinal);
+                Assert.Equal(SimpraTypeName(kind.GetString()!), typeName);
                 Assert.Null(text);
             }
             else if (expected.TryGetProperty("number", out var number))
@@ -147,6 +147,17 @@ namespace AltaSoft.Simpra.Tests.Safety
             {
                 Assert.Fail($"Unexpected result shape in expected.json: {expected}");
             }
+        }
+
+        private static string SimpraTypeName(string kind)
+        {
+            return kind switch
+            {
+                "number" => "SimpraNumber",
+                "string" => "SimpraString",
+                "bool" => "SimpraBool",
+                _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown missing-value kind in expected.json")
+            };
         }
 
         private static Dictionary<string, JsonElement> LoadExpected()
