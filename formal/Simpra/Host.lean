@@ -24,10 +24,12 @@ structure Opts where
   deriving DecidableEq, BEq, Repr
 
 /-- The heap. `objs` is the single authoritative object-property store, used for both reads
-and writes (`none` = undeclared property). -/
+and writes (`none` = undeclared property). `next` is the allocation frontier: every `Ref ≥ next`
+is unused, so `next` is a fresh reference for a newly created list (Task 3). -/
 structure Heap where
   lists : Ref → List Value
   objs : ObjId → String → Option Value
+  next : Ref
 
 /-- Host callbacks are pure total functions. Object properties live in `Heap.objs`, which is
 authoritative for reads and writes. A host callback that mutates the model would fall under
@@ -56,6 +58,7 @@ def Heap.sample : Heap where
     if o = 0 && p = "Amount" then some (.num (some 50))
     else if o = 0 && p = "Values" then some (.list (some 0))
     else none
+  next := 1
 
 /-- Sample host (properties `Amount := num 50`, `Values := list 0` are in `Heap.sample`).
 Regex never matches; every function call throws. -/

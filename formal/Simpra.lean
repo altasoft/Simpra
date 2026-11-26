@@ -5,3 +5,5 @@ import Simpra.Value
 import Simpra.Tests.SyntaxTests
 import Simpra.Host
 import Simpra.Tests.HostTests
+import Simpra.Eval
+import Simpra.Tests.EvalTests
