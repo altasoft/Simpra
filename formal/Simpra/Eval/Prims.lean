@@ -185,12 +185,14 @@ def listIntersect (a b : List Value) : List Value := distinctBy (a.filter (fun x
 def removeFirst (v : Value) : List Value → List Value
   | [] => []
   | x :: xs => if elemEq x v then xs else x :: removeFirst v xs
+termination_by structural l => l
 
 /-- `SequenceEqual` (Types/SimpraList.cs:47). -/
 def seqEq : List Value → List Value → Bool
   | [], [] => true
   | x :: xs, y :: ys => elemEq x y && seqEq xs ys
   | _, _ => false
+termination_by structural a _ => a
 
 /-! ### `like` (Types/SimpraString.cs:92-105)
 `^` + `Regex.Escape(p)` with `%` → `.*`, `_` → `.`, + `$`. `.` does not match `\n`, and `$`
@@ -203,6 +205,7 @@ def charEqCI (cs : Bool) (a b : Char) : Bool := if cs then a == b else a.toUpper
 def starSuffixes : List Char → List (List Char)
   | [] => [[]]
   | c :: cs => (c :: cs) :: (if c = '\n' then [] else starSuffixes cs)
+termination_by structural s => s
 
 def likeStep (cs : Bool) (pc : Char) (s : List Char) : List (List Char) :=
   if pc = '%' then starSuffixes s
@@ -215,6 +218,7 @@ def likeStep (cs : Bool) (pc : Char) (s : List Char) : List (List Char) :=
 def likeRun (cs : Bool) : List Char → List (List Char) → List (List Char)
   | [], states => states
   | pc :: ps, states => likeRun cs ps (states.flatMap (likeStep cs pc)).eraseDups
+termination_by structural p _ => p
 
 def likeMatch (cs : Bool) (input pattern : String) : Bool :=
   (likeRun cs pattern.toList [input.toList]).any (fun r => r == [] || r == ['\n'])
@@ -222,12 +226,14 @@ def likeMatch (cs : Bool) (input pattern : String) : Bool :=
 /-! ### Number / date conversions -/
 
 /-- `decimal.ToString(InvariantCulture)`. UNVERIFIED: .NET keeps the decimal scale (`1.50`);
-the model prints the shortest exact expansion, truncated at 28 fractional digits. -/
+the model prints the shortest exact expansion, truncated at 28 fractional digits.
+The 28 bound limits formatter output only; it is not evaluator fuel. -/
 def fracDigits : Nat → Nat → Nat → List Char
   | 0, _, _ => []
   | k + 1, r, d =>
     if r = 0 then []
     else Char.ofNat (48 + (r * 10) / d) :: fracDigits k ((r * 10) % d) d
+termination_by structural k _ _ => k
 
 def fmtDec (q : Dec) : String :=
   let n := q.num.natAbs
@@ -274,14 +280,53 @@ def parseNumber (s : String) : Option Dec := do
   let q := Dec.ofFrac (digitsVal (intDigits ++ fracPart) : Int) (10 ^ fracPart.length)
   pure (if neg then q.neg else q)
 
-/-- UNVERIFIED (not modelled): `DateTime.Parse(s, InvariantCulture)`; the model accepts a
-decimal tick count in range, anything else is a `FormatException` (`badConversion "date"`). -/
+def isLeap (y : Nat) : Bool := (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+
+def daysInMonth (y m : Nat) : Nat :=
+  match m with
+  | 1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
+  | 4 | 6 | 9 | 11 => 30
+  | 2 => if isLeap y then 29 else 28
+  | _ => 0
+
+/-- Days from 0001-01-01 to `y-m-d` (proleptic Gregorian, as `DateTime`). -/
+def daysFromCivil (y m d : Nat) : Nat :=
+  let y1 := y - 1
+  let before := y1 * 365 + y1 / 4 - y1 / 100 + y1 / 400
+  let monthDays := ((List.range (m - 1)).map (fun i => daysInMonth y (i + 1))).foldl (· + ·) 0
+  before + monthDays + (d - 1)
+
+def ticksPerSecond : Nat := 10000000
+
+/-- `DateTime.Parse(s, InvariantCulture)` (InternalLanguageFunctions.cs:37, SimpraDate.cs:33),
+restricted to `yyyy-MM-dd` optionally followed by `T`/space and `HH:mm:ss`; result in ticks.
+Confirmed shape: OperatorTests.cs:359-416, BuiltInFunctionsTests.cs:285-286.
+UNVERIFIED: every other format .NET accepts is a `FormatException` (`badConversion "date"`)
+in the model. -/
 def parseDate (s : String) : Option Int :=
+  let num (cs : List Char) : Option Nat :=
+    if !cs.isEmpty && cs.all Char.isDigit then some (digitsVal cs) else none
   let cs := trimWs s.toList
-  if !cs.isEmpty && cs.all Char.isDigit then
-    let t : Int := digitsVal cs
-    if t ≤ maxTicks then some t else none
-  else none
+  let datePart := cs.take 10
+  let timePart := cs.drop 10
+  match datePart with
+  | [y1, y2, y3, y4, '-', m1, m2, '-', d1, d2] => do
+    let y ← num [y1, y2, y3, y4]
+    let m ← num [m1, m2]
+    let d ← num [d1, d2]
+    if y < 1 || m < 1 || m > 12 || d < 1 || d > daysInMonth y m then none
+    let secs ← match timePart with
+      | [] => some 0
+      | [sep, h1, h2, ':', n1, n2, ':', s1, s2] => do
+        if sep != 'T' && sep != ' ' then none
+        let hh ← num [h1, h2]
+        let mm ← num [n1, n2]
+        let ss ← num [s1, s2]
+        if hh > 23 || mm > 59 || ss > 59 then none
+        some (hh * 3600 + mm * 60 + ss)
+      | _ => none
+    some (((daysFromCivil y m d * 86400 + secs) * ticksPerSecond : Nat) : Int)
+  | _ => none
 
 /-! ### `substring` (Types/SimpraString.cs:66-88), Int32 arithmetic unchecked -/
 

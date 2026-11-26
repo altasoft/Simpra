@@ -187,4 +187,191 @@ def goM (e : Expr) : Res := run Host.sample immut missingHeap (.expr e)
 #guard isCompile (goE (.index (.str "abc") (.num 1)))
 #guard (errOf (goB immut [.assign (.index (.var "Values") (.num 9)) (.num 1)])).isSome
 
+-- ── Cross-check against the C# test corpus (tests/AltaSoft.Simpra.tests/*.cs) ──
+/-- A TestModel-like heap: root 0 has Ccy, NullableAmount (null), Values (list 0), CustomerId,
+Transfer (object 1: Amount, Currency "USD"). -/
+def tmHeap (amount : Nat := 100) : Heap where
+  lists := fun r => if r = 0 then [num 1, num 2, num 3] else []
+  objs := fun o p =>
+    if o = 0 then
+      if p = "Ccy" then some (str "USD")
+      else if p = "NullableAmount" then some (.num none)
+      else if p = "Values" then some (.list (some 0))
+      else if p = "CustomerId" then some (num 5)
+      else if p = "Transfer" then some (.obj (some 1))
+      else none
+    else if o = 1 then
+      if p = "Amount" then some (num amount)
+      else if p = "Currency" then some (str "USD")
+      else none
+    else none
+  next := 1
+def tm (o : Opts) (ss : List Stmt) (amount : Nat := 100) : Res := run Host.sample o (tmHeap amount) (.block ss)
+def tmE (e : Expr) (amount : Nat := 100) : Res := tm immut [.ret e] amount
+def intE (i : Int) : Expr := if i < 0 then .unary .neg (.num (Dec.ofNat i.natAbs)) else .num (Dec.ofNat i.toNat)
+def amountE : Expr := .member (.var "Transfer") "Amount"
+def strs (xs : List String) : Expr := .list (xs.map .str)
+def listOut (r : Res) : Option (List Value) :=
+  match r with
+  | .ok (some (.list (some ref)), st) => some (st.heap.lists ref)
+  | _ => none
+def dateE (s : String) : Expr := .call "date" [.str s]
+
+-- OperatorTests.cs:27-33 (missing number compares as 0)
+#guard retVal (tmE (.cmp .lt (.var "NullableAmount") (.num 10))) == some (bool true)
+-- OperatorTests.cs:62-70, 73-83, 88-97
+#guard retVal (tmE (.and (.or (.bool false) (.bool false)) (.or (.bool true) (.bool true)))) == some (bool false)
+#guard retVal (tmE (.binary .mul (.binary .add (.num 10) (.num 10)) (.num 10))) == some (num 200)
+#guard retVal (tm immut [.letDecl "x" (.num 1), .letDecl "y" (intE (-1)), .ret (.binary .add (.var "x") (.var "y"))])
+  == some (num 0)
+-- OperatorTests.cs:100-147 (like, $case_sensitive)
+#guard retVal (tm immut [.letDecl "str" (.str "abc"), .ret (.binary .like (.var "str") (.str "a%"))]) == some (bool true)
+#guard retVal (tm immut [.letDecl "str" (.str "abc"), .directive .caseSensitive false,
+  .ret (.binary .like (.var "str") (.str "A%"))]) == some (bool true)
+#guard retVal (tm immut [.letDecl "str" (.str "abc"), .directive .caseSensitive true,
+  .ret (.binary .like (.var "str") (.str "A%"))]) == some (bool false)
+-- OperatorTests.cs:284-312 (concatenation, invariant number formatting)
+#guard retVal (tmE (.binary .add (.binary .add (.str "Hello") (.str " ")) (.str "World!"))) == some (str "Hello World!")
+#guard retVal (tmE (.binary .add (.binary .add (.member (.var "Transfer") "Currency") (.str " - Amount: ")) amountE))
+  == some (str "USD - Amount: 100")
+-- OperatorTests.cs:316-355 (list difference)
+#guard retVal (tmE (.binary .in_ (.member (.var "Transfer") "Currency")
+  (.binary .sub (strs ["USD", "EUR", "GEL"]) (strs ["GEL"])))) == some (bool true)
+#guard listOut (tmE (.binary .sub (strs ["USD", "EUR"]) (strs ["USD", "EUR"]))) == some []
+#guard listOut (tmE (.binary .sub (strs ["USD", "EUR"]) (strs ["GEL"]))) == some [str "USD", str "EUR"]
+-- OperatorTests.cs:359-416 (dates)
+#guard retVal (tmE (.cmp .gt (dateE "2024-01-01") (dateE "2023-01-01"))) == some (bool true)
+#guard retVal (tmE (.cmp .gt (dateE "2023-01-01") (dateE "2024-01-01"))) == some (bool false)
+#guard retVal (tmE (.cmp .gt (dateE "2024-01-01") (dateE "2024-01-01"))) == some (bool false)
+#guard retVal (tmE (.binary .is (dateE "2024-01-01") (dateE "2024-01-01"))) == some (bool true)
+#guard retVal (tmE (.binary .isNot (dateE "2024-01-01") (dateE "2024-01-02"))) == some (bool true)
+#guard retVal (tmE (.binary .min (dateE "2024-01-01") (dateE "2023-01-01"))) == retVal (tmE (dateE "2023-01-01"))
+#guard retVal (tmE (.binary .max (dateE "2024-01-01") (dateE "2023-01-01"))) == retVal (tmE (dateE "2024-01-01"))
+#guard retVal (tmE (.binary .in_ (dateE "2024-01-01") (.list [dateE "2024-01-01", dateE "2024-06-01"]))) == some (bool true)
+#guard retVal (tmE (.binary .in_ (dateE "2024-12-25") (.list [dateE "2024-01-01", dateE "2024-06-01"]))) == some (bool false)
+-- OperatorTests.cs:419-469 (bool operators)
+#guard [(true, false, true), (true, true, false), (false, true, false), (false, false, false)].all
+  fun (a, b, e) => retVal (tmE (.binary .sub (.bool a) (.bool b))) == some (bool e)
+#guard [(true, true, true), (true, false, false), (false, false, false)].all
+  fun (a, b, e) => retVal (tmE (.binary .mul (.bool a) (.bool b))) == some (bool e)
+#guard [(true, true, false), (true, false, true), (false, false, true)].all
+  fun (a, b, e) => retVal (tmE (.binary .div (.bool a) (.bool b))) == some (bool e)
+#guard retVal (tmE (.binary .min (.bool true) (.bool false))) == some (bool false)
+#guard retVal (tmE (.binary .max (.bool true) (.bool false))) == some (bool true)
+-- OperatorTests.cs:472-493 (`//` banker's rounding, divide by zero)
+#guard [((10 : Int), (3 : Int), (3 : Int)), (7, 2, 4), (9, 2, 4), (-7, 2, -4)].all
+  fun (a, b, e) => retVal (tmE (.binary .idiv (intE a) (intE b))) == some (.num (some (Dec.ofInt e)))
+#guard errOf (tmE (.binary .idiv (.num 5) (.num 0))) == some .divByZero
+-- OperatorTests.cs:496-519 (min/max)
+#guard [((10 : Int), (3 : Int), (3 : Int), (10 : Int)), (3, 10, 3, 10), (-5, -2, -5, -2)].all
+  fun (a, b, mn, mx) => retVal (tmE (.binary .min (intE a) (intE b))) == some (.num (some (Dec.ofInt mn)))
+    && retVal (tmE (.binary .max (intE a) (intE b))) == some (.num (some (Dec.ofInt mx)))
+-- OperatorTests.cs:522-551 (+5, %, percent within arithmetic)
+#guard retVal (tmE (.unary .pos (.num 5))) == some (num 5)
+#guard retVal (tmE (.binary .mul amountE (.percent (.num 5))) 200) == some (num 10)
+-- OperatorTests.cs:553-583 (chained comparison; `or` still combines with AND)
+#guard [(150, true), (1000, false), (50, false), (100, false), (101, true)].all
+  fun (a, e) => retVal (tmE (.chained amountE .gt (.num 100) .and .lt (.num 1000)) a) == some (bool e)
+#guard [(150, true), (1000, false), (50, false)].all
+  fun (a, e) => retVal (tmE (.chained amountE .gt (.num 100) .or .lt (.num 1000)) a) == some (bool e)
+-- OperatorTests.cs:586-640 (any/all in)
+#guard retVal (tmE (.binary .anyIn (nums [1, 2, 3]) (nums [5, 6, 3]))) == some (bool true)
+#guard retVal (tmE (.binary .anyIn (nums [1, 2, 3]) (nums [5, 6, 7]))) == some (bool false)
+#guard retVal (tmE (.binary .allIn (nums [1, 2]) (nums [1, 2, 3]))) == some (bool true)
+#guard retVal (tmE (.binary .allIn (nums [1, 2, 4]) (nums [1, 2, 3]))) == some (bool false)
+#guard retVal (tmE (.binary .anyNotIn (nums [1, 2, 3]) (nums [5, 6, 7]))) == some (bool true)
+#guard retVal (tmE (.binary .allNotIn (nums [1, 2]) (nums [1, 2, 3]))) == some (bool false)
+-- OperatorTests.cs:643-697 (list -, * with dedup, / throws, string *, string /)
+#guard listOut (tmE (.binary .sub (nums [1, 2, 3]) (nums [2, 3]))) == some [num 1]
+#guard listOut (tmE (.binary .mul (strs ["USD", "EUR", "GEL"]) (strs ["EUR", "GEL", "EUR"])))
+  == some [str "EUR", str "GEL"]
+#guard errOf (tmE (.binary .div (strs ["USD", "EUR"]) (strs ["EUR"])))
+  == some (Err.finding "InvalidOperationException: Cannot divide enumerations")
+#guard retVal (tmE (.binary .mul (.str "ab") (.num 3))) == some (str "ababab")
+#guard listOut (tmE (.binary .div (.str "a,b,c") (.str ","))) == some [str "a", str "b", str "c"]
+
+-- BuiltInFunctionsTests.cs:9-67 (substring(s, start, length) edge cases)
+def subst (s : String) (i n : Int) : Option Value := retVal (tmE (.call "substring" [.str s, intE i, intE n]))
+def cyr : String := "АБВГДЕЖ"
+#guard [("USD", (1 : Int), (3 : Int), "USD"), ("USD", 1, 2, "US"), ("USD", 2, 2, "SD"), ("USD", 3, 1, "D"),
+  ("USD", 1, 10003, "USD"), ("USD", 3, 10, "D"), ("USD", 1000, 1, ""), ("USD", 4, 1, ""), ("USD", 4, 0, ""),
+  ("USD", 4, 10, ""), ("USD", 1, 0, ""), ("USD", 2, 0, ""), ("USD", 3, 0, ""), ("USD", 0, 1, "U"),
+  ("USD", -5, 2, "US"), ("USD", -2, 100, "USD"), ("USD", 1, -1, ""), ("USD", 3, -10, ""), ("USD", -2, -10, ""),
+  ("", 1, 5, ""), ("", 10, 1, ""), ("", -3, 2, ""), ("", 1, 0, ""), (" ", 1, 1, " "), ("   ", 2, 2, "  "),
+  ("   ", 2, 100, "  "), (cyr, 1, 2, "АБ"), (cyr, 3, 3, "ВГД"), (cyr, 11, 5, ""),
+  (cyr, -3, 100, cyr)].all
+  fun (s, i, n, e) => subst s i n == some (str e)
+-- BuiltInFunctionsTests.cs:93-133 (substring(s, start))
+def subst1 (s : String) (i : Int) : Option Value := retVal (tmE (.call "substring" [.str s, intE i]))
+#guard [("USD", (1 : Int), "U"), ("USD", 2, "S"), ("USD", 3, "D"), ("USD", 4, ""), ("USD", 1000, ""), ("U", 2, ""),
+  ("", 1, ""), ("", 5, ""), ("USD", 0, "U"), ("USD", -1, "U"), ("USD", -5, "U"), ("", -3, ""),
+  (" X ", 1, " "), (" X ", 2, "X"), (" X ", 3, " "), ("USD", 2147483647, "")].all
+  fun (s, i, e) => subst1 s i == some (str e)
+-- BuiltInFunctionsTests.cs:136-157 (null source → null)
+#guard retVal (run Host.sample immut missingHeap (.expr (.call "substring" [.var "Name", .num 1]))) == some (.str none)
+#guard retVal (run Host.sample immut missingHeap (.expr (.call "substring" [.var "Name", .num 0, .num 3])))
+  == some (.str none)
+-- BuiltInFunctionsTests.cs:173-222 (round, abs)
+#guard retVal (tmE (.call "round" [.num (Dec.ofFrac 314159 100000), .num 2])) == some (.num (some (Dec.ofFrac 314 100)))
+#guard retVal (tmE (.call "round" [.num (Dec.ofFrac 314159 100000), .num 3]))
+  == some (.num (some (Dec.ofFrac 3142 1000)))
+#guard retVal (tmE (.call "round" [.unary .neg (.num (Dec.ofFrac 314159 100000)), .num 2]))
+  == some (.num (some (Dec.ofFrac (-314) 100)))
+#guard retVal (tmE (.call "round" [.num (Dec.ofFrac 5 2)])) == some (num 2)
+#guard retVal (tmE (.call "round" [.num (Dec.ofFrac 7 2)])) == some (num 4)
+#guard [((-5 : Int), (5 : Nat)), (5, 5), (0, 0)].all fun (a, e) => retVal (tmE (.call "abs" [intE a])) == some (num e)
+#guard retVal (tmE (.call "abs" [.unary .neg (.num (Dec.ofFrac 7 2))])) == some (.num (some (Dec.ofFrac 7 2)))
+-- BuiltInFunctionsTests.cs:225-296 (string, number, date, length)
+#guard retVal (tmE (.call "string" [.num (Dec.ofFrac 425 10)])) == some (str "42.5")
+#guard retVal (tmE (.call "string" [.bool true])) == some (str "True")
+#guard retVal (tmE (.call "number" [.str "123.45"])) == some (.num (some (Dec.ofFrac 12345 100)))
+#guard retVal (tmE (.call "number" [.bool true])) == some (num 1)
+#guard retVal (tmE (.call "number" [.bool false])) == some (num 0)
+#guard retVal (run Host.sample immut missingHeap (.expr (.call "number" [.var "Name"]))) == some (.num none)
+#guard (match retVal (tmE (dateE "2024-03-15")) with | some (.date (some _)) => true | _ => false)
+#guard retVal (tmE (.call "length" [.list [.bool true, .bool false, .bool true]])) == some (num 3)
+-- BuiltInFunctionsTests.cs:300-313
+#guard retVal (tm immut [.letDecl "X" (.str "50"),
+  .ret (.and (.binary .isNot (.var "X") (.str "5")) (.binary .is (.call "length" [.var "X"]) (.num 2)))])
+  == some (bool true)
+
+-- ControlFlowTests.cs:8-43, 143-155, 173-222
+#guard retVal (tm immut [.letDecl "amount" amountE,
+  .letDecl "result" (.when [(.cmp .lt (.var "amount") (.num 50), .str "Low"),
+    (.and (.cmp .ge (.var "amount") (.num 50)) (.cmp .lt (.var "amount") (.num 200)), .str "Medium")] (.str "High")),
+  .ret (.var "result")] 150) == some (str "Medium")
+#guard retVal (tm immut [.letDecl "str" (.str "foobar"),
+  .ret (.when [(.binary .like (.var "str") (.str "f%"), .var "str")] (.str ""))]) == some (str "foobar")
+#guard retVal (tm immut [.ret (.num 10), .ret (.num 20)]) == some (num 10)
+#guard retVal (tm immut [.letDecl "X" (.binary .add (.num 50) (.num 10)),
+  .letDecl "Y" (.when [(.cmp .gt (.var "X") (.num 100), .num 1), (.cmp .gt (.var "X") (.num 10), .num 2)] (.num 0)),
+  .ret (.var "Y")]) == some (num 2)
+#guard retVal (tm immut [.letDecl "X" (.str "50"),
+  .ret (.when [(.binary .isNot (.var "X") (.str "5"), .num 1)] (.num 0))]) == some (num 1)
+
+-- VariableAndMutabilityTests.cs:9-28 ($mutable on, model write, sum of locals)
+def vm1 : Res := tm defImmut [.directive .mutable true, .letDecl "list" (.var "Values"),
+  .letDecl "X" (.var "CustomerId"), .assign (.var "CustomerId") (.num 12), .ret (.binary .add (.var "X") (.num 26))]
+#guard retVal vm1 == some (num 31)
+#guard (match vm1 with | .ok (_, st) => st.heap.objs 0 "CustomerId" == some (num 12) | _ => false)
+-- VariableAndMutabilityTests.cs:32-47 (local string reassignment)
+#guard retVal (tm immut [.letDecl "X" (.str "50"), .ifElse [(.binary .isNot (.var "X") (.str "5"),
+  [.assign (.var "X") (.str "60")])] none, .ret (.var "X")]) == some (str "60")
+-- VariableAndMutabilityTests.cs:50-68 (object property writes)
+def vm3 : Res := tm defImmut [.directive .mutable true, .assign amountE (.num 15),
+  .assign (.member (.var "Transfer") "Currency") (.str "GBP"),
+  .ret (.or (.cmp .gt amountE (.num 100)) (.binary .is (.member (.var "Transfer") "Currency") (.str "USD")))]
+#guard retVal vm3 == some (bool false)
+#guard (match vm3 with
+  | .ok (_, st) => st.heap.objs 1 "Amount" == some (num 15) && st.heap.objs 1 "Currency" == some (str "GBP")
+  | _ => false)
+-- VariableAndMutabilityTests.cs:71-106 (list += / -=)
+#guard listOut (tm defImmut [.directive .mutable true, .letDecl "list" (nums [1, 2, 3]),
+  .compound (.var "list") .add (.num 4), .ret (.var "list")]) == some [num 1, num 2, num 3, num 4]
+#guard listOut (tm defImmut [.directive .mutable true, .letDecl "list" (nums [1, 2, 3]),
+  .compound (.var "list") .sub (.num 2), .ret (.var "list")]) == some [num 1, num 3]
+-- VariableAndMutabilityTests.cs:109-139 (compile errors)
+#guard isCompile (tm immut [.directive .mutable true, .ret (.num 1)])
+#guard isCompile (tm immut [.assign amountE (.num 500), .ret amountE])
+
 end Simpra.EvalTests
