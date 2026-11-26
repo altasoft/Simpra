@@ -26,13 +26,16 @@ Big-step evaluator mirroring the C# runtime (the expression tree built by
     `NewArrayInit`, …) is a compile-time `InvalidOperationException`/`ArgumentException` →
     `.reject` (`exprErr`).
 
-  Under `run`, on a conforming heap and host (`Heap.conforms`, `Host.fnConforms`), a program
-  that typechecks is not known to reach any of them. Tests/TypeTests.lean has the agreement
-  guards. `evalProgram` (the Task 3 pipeline, `check` + evaluation, with no static types and an
+  Under `run`, on a conforming heap and host (`Heap.conforms`, `Host.fnConforms`,
+  `Host.sigWf`), a program that typechecks never reaches any of them: this is proved as
+  `G10_typeSound` (Theorems/Soundness.lean). Tests/TypeTests.lean has the agreement guards. `evalProgram` (the Task 3 pipeline, `check` + evaluation, with no static types and an
   untyped initial environment) can reach them when evaluation reaches a type error. In that
   case it reports the same `.compile`/`.reject` that C# would have raised at compile time.
 * Run-time C# exceptions outside the whitelist are `.unlisted` (list `/`, out-of-range index
   write, a null member write, a null dictionary key, `FormatException` from `number`/`date`, …).
+  `KnownUnlisted` (Theorems/Basic.lean) lists all of them (`G17_errorWhitelist`).
+* A host function's result goes through `ConvertToSimpraType(result, true)` (tools.cs:224), so
+  a list result is copied exactly like a property read (`copyList`).
 * Missing values ("no value") do not propagate through operators: operators read `.Value`,
   i.e. the type default (0, "", false, MinValue) and return a present result
   (Types/SimpraNumber.cs:85-88, SimpraString.cs:36, SimpraBool.cs:38-41).
@@ -726,7 +729,8 @@ calls has changed since Task 3:
 * dictionary reads;
 * `Value.unify` only unifies with a scalar;
 * `State.schema`/`tys` are empty here, so `staticMissing` and built-in dispatch fall back to
-  the run-time values (the untyped `.obj none`). -/
+  the run-time values (the untyped `.obj none`);
+* host list results are copied (`copyList`, Task 4b). -/
 def evalProgram (h : Host) (o : Opts) (heap : Heap) (p : Program) : Except Err (Option Value × State) := do
   let opts := ActiveOpts.ofOpts o
   let vars ← check (fun x => (heap.objs 0 x).isSome) opts p
