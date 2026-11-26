@@ -52,13 +52,13 @@ structure CState where
 
 mutual
 /-- Identifier resolution (SimpraParserVisitor.cs:518-548) and the empty array literal, which
-throws `InvalidOperationException` at compile time (tools.cs:499-500, FINDING). -/
+throws `InvalidOperationException` at compile time (tools.cs:499-500, unlisted). -/
 def checkExpr (root : String → Bool) (vars : List String) : Expr → Except Err Unit
   | .var x =>
     if root x || vars.contains x then .ok ()
     else .error (.compile s!"Identifier '{x}' not found. Neither property of a model nor local variable")
   | .bool _ | .num _ | .str _ => .ok ()
-  | .list [] => .error (Err.finding "InvalidOperationException: Array elements cannot be empty")
+  | .list [] => .error (Err.unlisted "InvalidOperationException")
   | .list es => checkExprs root vars es
   | .call _ args => checkExprs root vars args
   | .member e _ | .hasValue e | .unary _ e | .percent e => checkExpr root vars e

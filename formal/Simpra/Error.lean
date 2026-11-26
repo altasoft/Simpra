@@ -12,6 +12,8 @@ inductive Err where
   | hostThrew (name : String)
   | regexTimeout
   | compile (msg : String)
+  /-- A C# exception type outside the whitelist; any reachable occurrence is a G17 finding. -/
+  | unlisted (exn : String)
   deriving DecidableEq, BEq, Repr
 
 end Simpra

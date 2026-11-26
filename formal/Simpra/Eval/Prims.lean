@@ -5,21 +5,9 @@ missing-value defaults, equality, `like`, number/string conversions, `substring`
 
 C# citations are `file:line` relative to `src/AltaSoft.Simpra/`. `UNVERIFIED:` marks a choice
 made without being able to confirm the C# behaviour by reading; Tasks 6/7 check these.
-`FINDING:` marks a C# runtime exception outside the error whitelist (see `Err.finding`).
+`Err.unlisted` marks a C# exception outside the error whitelist (a G17 finding).
 -/
 namespace Simpra
-
-/-- Placeholder for a .NET exception outside the whitelist (G15/G17 finding). It is encoded as
-`badConversion "FINDING: <exception>"` so that `Error.lean` stays unchanged; every use is a
-`FINDING:` site listed in the Task 3 report. -/
-def Err.finding (what : String) : Err := .badConversion ("FINDING: " ++ what)
-
-/-- Model-property list reads: `true` = the script sees the model's own list (`Ref` aliasing,
-as the plan requires); `false` = it sees a fresh copy.
-UNVERIFIED: reading C# suggests a copy: `VisitIdentifier` → `ConvertToSimpraType(_, true)`
-(Visitor/SimpraParserVisitor.tools.cs:106-108) → `NewSimpraList` (tools.cs:518-569, `Select`)
-→ `SimpraList(IEnumerable)` → `ToList()` (Types/SimpraList.cs:19). Task 7 decides; flip here. -/
-def aliasModelLists : Bool := true
 
 /-- Mirrors `ActiveCompilerOptions` (SimpraCompilerOptions.cs:80-94). -/
 structure ActiveOpts where
@@ -125,10 +113,10 @@ def dateD (v : Option Int) : Int := v.getD 0
 /-- `DateTime.MaxValue.Ticks`. -/
 def maxTicks : Int := 3155378975999999999
 
-/-- `DateTime.AddTicks` out of range throws `ArgumentOutOfRangeException` (FINDING). -/
+/-- `DateTime.AddTicks` out of range throws `ArgumentOutOfRangeException` (unlisted). -/
 def checkTicks (t : Int) : Except Err Int :=
   if 0 ≤ t && t ≤ maxTicks then .ok t
-  else .error (Err.finding "ArgumentOutOfRangeException: DateTime.AddTicks")
+  else .error (Err.unlisted "ArgumentOutOfRangeException")
 
 /-- `(int)decimal`: truncation toward zero, `OverflowException` outside Int32. -/
 def toInt32 (d : Dec) : Except Err Int :=
@@ -341,7 +329,7 @@ def substringImpl (s : String) (index count : Dec) : Except Err String := do
   let len := if wrap32 (start + len0) ≥ l then l - start else len0
   -- `start + len` wrapped negative above: `String.Substring` then throws.
   if start + len > l then
-    throw (Err.finding "ArgumentOutOfRangeException: String.Substring")
+    throw (Err.unlisted "ArgumentOutOfRangeException")
   pure (String.ofList ((s.toList.drop start.toNat).take len.toNat))
 
 end Simpra

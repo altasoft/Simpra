@@ -25,7 +25,10 @@ private def typeErr {α} (what : String) : Except Err α := .error (.compile s!"
 
 /-- Read a model property, recording `readProp`. A list property goes through
 `ConvertToSimpraType(_, convertLists := true)` → `NewSimpraList` (tools.cs:106-108, 518-569):
-a null list becomes a present empty list (tools.cs:556-563); otherwise see `aliasModelLists`. -/
+a null list becomes a present empty list (tools.cs:556-563); otherwise the script gets a fresh
+**copy** (`Select` + `ToList()`, Types/SimpraList.cs:19). Confirmed against the real library by
+the controller: `let l = Values; l += 4`, `Values += 4` and `Values[1] = 9` leave the model's
+list unchanged and throw nothing. -/
 def readProp (o : ObjId) (p : String) (st : State) : EvalM :=
   match st.heap.objs o p with
   | none => .error (.compile s!"Property '{p}' not found")
@@ -36,10 +39,8 @@ def readProp (o : ObjId) (p : String) (st : State) : EvalM :=
       let (r, st) := st.alloc []
       ret (.list (some r)) st
     | .list (some r) =>
-      if aliasModelLists then ret v st
-      else
-        let (r', st) := st.alloc (st.heap.lists r)
-        ret (.list (some r')) st
+      let (r', st) := st.alloc (st.heap.lists r)
+      ret (.list (some r')) st
     | _ => ret v st
 
 /-- Write a model property, recording `writeProp`. A list is converted with `ConvertAll`
@@ -196,7 +197,7 @@ def binOp (h : Host) (op : BinOp) (l r : Value) (st : State) : EvalM :=
         match a, b with
         | some x, some n => do
           let k ← toInt32 n
-          if k < 0 then throw (Err.finding "ArgumentOutOfRangeException: Enumerable.Repeat")
+          if k < 0 then throw (Err.unlisted "ArgumentOutOfRangeException")
           ret (.str (some (String.join (List.replicate k.toNat x)))) st
         | _, _ => ret l st
       | _ => typeErr "string operator"
@@ -224,7 +225,7 @@ def binOp (h : Host) (op : BinOp) (l r : Value) (st : State) : EvalM :=
       | .add => newList (xs ++ ys) st
       | .sub => newList (listExcept xs ys) st
       | .mul => newList (listIntersect xs ys) st
-      | .div => .error (Err.finding "InvalidOperationException: Cannot divide enumerations")
+      | .div => .error (Err.unlisted "InvalidOperationException")
       | _ => typeErr "list //"
     | .list a, x =>
       if op == .add && allSame x (st.elems a) && !x.isUntyped then newList (st.elems a ++ [x]) st
@@ -298,7 +299,7 @@ def callFn (h : Host) (f : String) (args : List Value) (st : State) : EvalM :=
   | "round", [.num none, .num _] => ret (.num none) st
   | "round", [.num (some a), .num d] => do
     let k ← toInt32 (numD d)
-    if k < 0 || k > 28 then throw (Err.finding "ArgumentOutOfRangeException: Math.Round decimals")
+    if k < 0 || k > 28 then throw (Err.unlisted "ArgumentOutOfRangeException")
     ret (.num (some (a.roundTo k.toNat))) st
   -- :27
   | "abs", [.num a] => ret (.num (a.map Dec.abs)) st
@@ -347,7 +348,7 @@ def evalExpr (h : Host) : Expr → State → EvalM
     -- NewSimpraList (tools.cs:496-516): element type of the first element.
     let (vs, st) ← evalList h es st
     match vs with
-    | [] => .error (Err.finding "InvalidOperationException: Array elements cannot be empty")
+    | [] => .error (Err.unlisted "InvalidOperationException")
     | v :: _ =>
       if allSame v vs then newList vs st
       else typeErr "array literal with mixed element types (C#: ArgumentException)"
@@ -469,7 +470,7 @@ def execAssign (h : Host) (lhs rhs : Expr) (st : State) : Except Err State :=
     match ov with
     | .obj (some o) => writeProp o p v st
     -- Write access has no null check (SimpraParserVisitor.cs:215-222): NullReferenceException.
-    | .obj none => .error (Err.finding "NullReferenceException: property write on null object")
+    | .obj none => .error (Err.unlisted "NullReferenceException")
     | _ => typeErr s!"property '{p}' on a non-object"
   | .index e i => do
     let (lv, st) ← evalExpr h e st
@@ -485,11 +486,16 @@ def execAssign (h : Host) (lhs rhs : Expr) (st : State) : Except Err State :=
       else match rf with
         | some r =>
           if 0 ≤ k && k < xs.length then .ok (st.writeList r (xs.set k.toNat v))
-          else .error (Err.finding "ArgumentOutOfRangeException: list index write")
-        | none => .error (Err.finding "ArgumentOutOfRangeException: list index write")
-    | .obj none, _ => .error (Err.finding "ArgumentOutOfRangeException: list index write")
+          else .error (Err.unlisted "ArgumentOutOfRangeException")
+        | none => .error (Err.unlisted "ArgumentOutOfRangeException")
+    | .obj none, _ => .error (Err.unlisted "ArgumentOutOfRangeException")
+    -- Dictionary (interop object) indexer target: `Expression.Assign` on the
+    -- `TryGetValue` block throws ArgumentException "Expression must be writeable" at compile
+    -- time (confirmed against the real library by the controller).
+    | .obj (some _), _ => .error (.unlisted "ArgumentException")
     | _, _ => typeErr "indexer set"
-  | _ => .error (.compile "Expression must be writeable")
+  -- e.g. `f(x) = 1`: `Expression.Assign` on a call → ArgumentException (not writeable).
+  | _ => .error (.unlisted "ArgumentException")
 
 /-- `+=` / `-=` (binary.cs:94-104): `left.AddAndAssign(right)` with no mutability check. The
 struct method mutates the variable in place only when `left` is a local variable (an

@@ -57,11 +57,46 @@ def numValue (r : Res) : Option Dec :=
 #guard numValue (goE (.index (nums [10, 20, 30]) (.num 0))) == some 0
 #guard retVal (goE (.index (nums [10, 20, 30]) (.num 4))) == some (.num none)
 #guard numValue (goE (.index (nums [10, 20, 30]) (.num 4))) == some 0
--- aliasing: let l = Values; l += 4; return length(Values)
-def aliasProg : List Stmt :=
+-- Model list reads are copies (controller ran the real library). A program leaves the
+-- model's list 0 unchanged and records no write to it or to a model property.
+def modelUntouched (r : Res) : Bool :=
+  match r with
+  | .ok (_, st) =>
+    st.heap.lists 0 == [num 1, num 2, num 3] && !st.trace.contains (.writeList 0)
+      && !st.trace.any (fun e => match e with | .writeProp _ _ => true | _ => false)
+  | .error _ => false
+-- let l = Values; l += 4; return length(Values)  →  3, model unchanged
+def copyProg : List Stmt :=
   [.letDecl "l" (.var "Values"), .compound (.var "l") .add (.num 4), .ret (.call "length" [.var "Values"])]
-#guard retVal (goB immut aliasProg) == some (num 4)
-#guard (traceOf (goB immut aliasProg)).contains (.writeList 0)
+#guard retVal (goB immut copyProg) == some (num 3)
+#guard modelUntouched (goB immut copyProg)
+-- Values[1] = 9 → no exception, model unchanged (the write hits a copy)
+#guard modelUntouched (goB immut [.assign (.index (.var "Values") (.num 1)) (.num 9)])
+#guard retVal (goB immut [.assign (.index (.var "Values") (.num 1)) (.num 9), .ret (.index (.var "Values") (.num 1))])
+  == some (num 1)
+-- Values += 4 → no exception, model unchanged
+#guard modelUntouched (goB immut [.compound (.var "Values") .add (.num 4)])
+#guard retVal (goB immut [.compound (.var "Values") .add (.num 4), .ret (.call "length" [.var "Values"])])
+  == some (num 3)
+-- local lists alias: let x = [1]; let y = x; y += 2; return length(x) → 2
+#guard retVal (goB immut [.letDecl "x" (nums [1]), .letDecl "y" (.var "x"), .compound (.var "y") .add (.num 2),
+  .ret (.call "length" [.var "x"])]) == some (num 2)
+-- nested member assignment under immutable is a compile error:
+-- `Items[1].Name = 'x'` (List<C>) and `let c = Child; c.Name = 'x'`
+def nestHeap : Heap where
+  lists := fun r => if r = 0 then [.obj (some 2)] else []
+  objs := fun o p =>
+    if o = 0 && p = "Items" then some (.list (some 0))
+    else if o = 0 && p = "Child" then some (.obj (some 1))
+    else if o = 0 && p = "D" then some (.obj (some 3))
+    else if (o = 1 || o = 2) && p = "Name" then some (.str (some "n"))
+    else none
+  next := 1
+def goN (ss : List Stmt) : Res := run Host.sample immut nestHeap (.block ss)
+#guard isCompile (goN [.assign (.member (.index (.var "Items") (.num 1)) "Name") (.str "x")])
+#guard isCompile (goN [.letDecl "c" (.var "Child"), .assign (.member (.var "c") "Name") (.str "x")])
+-- D['a'] = 'x' on a Dictionary property → ArgumentException at compile time ("not writeable")
+#guard errOf (goN [.assign (.index (.var "D") (.str "a")) (.str "x")]) == some (.unlisted "ArgumentException")
 -- Amount = 1 under immutable
 #guard isCompile (goB immut [.assign (.var "Amount") (.num 1)])
 -- when false then 1 else 2 end
@@ -91,10 +126,9 @@ def aliasProg : List Stmt :=
 #guard retVal (goB defImmut [.ifElse [(.bool false, [.ret (.num 0)]),
   (.bool true, [.assign (.var "Amount") (.num 4), .ret (.var "Amount")])]
   (some [.directive .mutable true])]) == some (num 4)
--- index assignment is not checked (assign.cs:11): G2 hole, writes list 0
-#guard retVal (goB immut [.assign (.index (.var "Values") (.num 1)) (.num 9), .ret (.index (.var "Values") (.num 1))])
-  == some (num 9)
-#guard (traceOf (goB immut [.assign (.index (.var "Values") (.num 1)) (.num 9)])).contains (.writeList 0)
+-- index assignment is not checked (assign.cs:11), but it writes a local list in place
+#guard retVal (goB immut [.letDecl "l" (nums [1, 2]), .assign (.index (.var "l") (.num 1)) (.num 9),
+  .ret (.index (.var "l") (.num 1))]) == some (num 9)
 -- compound on a scalar model property mutates a temporary: no heap write
 #guard retVal (goB immut [.compound (.var "Amount") .add (.num 5), .ret (.var "Amount")]) == some (num 50)
 
@@ -183,9 +217,9 @@ def goM (e : Expr) : Res := run Host.sample immut missingHeap (.expr e)
 #guard errOf (goE (.call "foo" [])) == some (.hostThrew "foo")
 
 -- ── Findings / compile-time rejects ──
-#guard (errOf (goE (.list []))).isSome
+#guard errOf (goE (.list [])) == some (.unlisted "InvalidOperationException")
 #guard isCompile (goE (.index (.str "abc") (.num 1)))
-#guard (errOf (goB immut [.assign (.index (.var "Values") (.num 9)) (.num 1)])).isSome
+#guard errOf (goB immut [.assign (.index (.var "Values") (.num 9)) (.num 1)]) == some (.unlisted "ArgumentOutOfRangeException")
 
 -- ── Cross-check against the C# test corpus (tests/AltaSoft.Simpra.tests/*.cs) ──
 /-- A TestModel-like heap: root 0 has Ccy, NullableAmount (null), Values (list 0), CustomerId,
@@ -286,7 +320,7 @@ def dateE (s : String) : Expr := .call "date" [.str s]
 #guard listOut (tmE (.binary .mul (strs ["USD", "EUR", "GEL"]) (strs ["EUR", "GEL", "EUR"])))
   == some [str "EUR", str "GEL"]
 #guard errOf (tmE (.binary .div (strs ["USD", "EUR"]) (strs ["EUR"])))
-  == some (Err.finding "InvalidOperationException: Cannot divide enumerations")
+  == some (.unlisted "InvalidOperationException")
 #guard retVal (tmE (.binary .mul (.str "ab") (.num 3))) == some (str "ababab")
 #guard listOut (tmE (.binary .div (.str "a,b,c") (.str ","))) == some [str "a", str "b", str "c"]
 
