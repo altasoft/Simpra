@@ -11,6 +11,7 @@
   </Folder>
   <Folder Name="/Tests/">
     <Project Path="tests/AltaSoft.Simpra.Benchmark/AltaSoft.Simpra.Benchmark.csproj" />
+    <Project Path="tests/AltaSoft.Simpra.Crash/AltaSoft.Simpra.Crash.csproj" />
     <Project Path="tests/AltaSoft.Simpra.tests/AltaSoft.Simpra.Tests.csproj" />
   </Folder>
   <Project Path="src/AltaSoft.Simpra.Metadata/AltaSoft.Simpra.Metadata.csproj" />
