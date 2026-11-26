@@ -309,7 +309,7 @@ def ticksPerSecond : Nat := 10000000
 /-- `DateTime.Parse(s, InvariantCulture)` (InternalLanguageFunctions.cs:37, SimpraDate.cs:33),
 restricted to `yyyy-MM-dd` optionally followed by `T`/space and `HH:mm:ss`; result in ticks.
 Confirmed shape: OperatorTests.cs:359-416, BuiltInFunctionsTests.cs:285-286.
-UNVERIFIED: every other format .NET accepts is a `FormatException` (`badConversion "date"`)
+UNVERIFIED: every other format .NET accepts is a `FormatException` (`.unlisted "FormatException"`)
 in the model. -/
 def parseDate (s : String) : Option Int :=
   let num (cs : List Char) : Option Nat :=

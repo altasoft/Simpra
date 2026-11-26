@@ -16,7 +16,7 @@ The most serious one: a short script with deeply nested parentheses crashes the 
 |---|---|---|
 | G1 | Capability confinement | **Violated** as specified (model-type methods, reflection reads). Proven-conditional in the model, with host results as trusted roots |
 | G2 | Immutability | Proven for objects; Proven-conditional for lists (model conforms to its types). Finding: writes to model lists are silently dropped |
-| G3 | `$mutable on` rejected under `Immutable` | Proven |
+| G3 | `$mutable on` rejected under `Immutable` | Proven at the top level and in the then-block of an `if` (one level), even if the branch never runs |
 | G4 | Termination | Proven. Time is **not** bounded (G5, regex) |
 | G5 | Linear number of steps | Partially holds: steps ≤ size without chained comparisons; exponential with them |
 | G6 | Bounded memory | **Violated** |
@@ -25,7 +25,7 @@ The most serious one: a short script with deeply nested parentheses crashes the 
 | G9 | Failures are catchable exceptions | Partially holds: G7 is an uncatchable crash; some errors are raw .NET exceptions |
 | G10 | Type soundness | Proven-conditional |
 | G11 | Determinism | Proven-conditional (host, culture). Finding: `GetHashCode()` |
-| G12 | Scope safety | Partially holds: undeclared use, redeclaration and shadowing proven; a reserved word as a name throws `NullReferenceException` (parser, not modelled) |
+| G12 | Scope safety | Partially holds: proven for a top-level `return x` of an undeclared `x` and a top-level `let` that redeclares a variable or a model property; a reserved word as a name throws `NullReferenceException` (parser, not modelled) |
 | G13 | Missing-value safety | Partially holds (writes through null; value-type defaults) |
 | G14 | Directive scoping | Partially holds: two findings |
 | G15 | Safe indexing | Partially holds: reads safe; null key, write, `substring` wrap throw |
@@ -77,8 +77,11 @@ These are stated, not proven. A guarantee that depends on them is only as good a
   on purpose; it then becomes a `Guarantee_*` test.
 - **Not modelled:** the ANTLR parser and its stack use (H3); regex cost (H2); culture (the model
   uses the invariant culture); domain primitives, enums and struct-typed members; the internals
-  of host functions (H1). A theorem that is true of the model can still be false of the library
-  in these areas, which is why the findings below were confirmed in C#.
+  of host functions (H1); the scale of a .NET `decimal` (C# `string(1.50)` is `'1.50'`, the model
+  gives `'1.5'`; `fracDigits` in `Eval/Prims.lean`). The Lean source also marks 24 edge cases whose
+  C# behaviour was not confirmed with an `UNVERIFIED` tag (19 of them written `UNVERIFIED:`). A
+  theorem that is true of the model can still be false of the library in these areas, which is
+  why the findings below were confirmed in C#.
 - **A step is not a unit of time.** The model counts evaluator frames. One step can build a string
   of two billion characters (`'x' * k`), copy a large list, or run a slow regex.
 
@@ -141,11 +144,20 @@ These are stated, not proven. A guarantee that depends on them is only as good a
 
 - **Guarantee:** with `Immutable`, a script containing `$mutable on` does not compile, even if the
   directive is in code that never runs.
-- **Holds when:** the statements before the directive compile. Otherwise the earlier error is
+- **Holds when:** the statements before the directive compile; for a directive in a branch, also
+  the `if` condition and the statements of the branch before it. Otherwise the earlier error is
   reported first.
 - **Prevents:** a script switching itself to mutable mode.
-- **Status: Proven.**
-- **Evidence:** `G3_mutableRejected`. Test: `ImmutabilityTests.Guarantee_G3_MutableOnRejectedUnderImmutable`.
+- **Status: Proven** for a directive at the top level of the script, and for one in the then-block
+  of an `if` that is itself at the top level, whatever the condition (so also when the branch never
+  runs). A directive in an `else` or `else if` block, or in a more deeply nested `if`, is not covered
+  by a theorem. In C#, the check is in `VisitDirective` (`Visitor/SimpraParserVisitor.cs:507`) and
+  runs at compile time when the visitor reaches the directive, whether or not its branch would run;
+  the tests cover the top level and a then-block that never runs.
+- **Evidence:** `G3_mutableRejected` (top level), `G3_mutableRejected_inBranch` (then-block of an
+  `if`), `G3_mutableRejected_deadBranch` (`if false then $mutable on end; return 1`). Test:
+  `ImmutabilityTests.Guarantee_G3_MutableOnRejectedUnderImmutable` (top level, and inside
+  `if false then … end`).
 
 ### G4 Termination
 
@@ -198,7 +210,8 @@ These are stated, not proven. A guarantee that depends on them is only as good a
   parser would suffice.
 - **Prevents (if it held):** a script taking down the host with a few kilobytes of parentheses.
 - **Evidence:** `G7_depth` (model only). Tests: `ResourceTests.Guarantee_G7_ModerateNesting_Compiles`
-  (10 and 100 levels), `ResourceTests.Guarantee_G7_ModerateNesting_RunsInChildProcess` (200),
+  (10 and 100 levels), `ResourceTests.Guarantee_G7_ModerateNesting_RunsInChildProcess` (100; 200 passed on Windows, but
+  Linux stack frame sizes were not measured, so the test keeps a wide margin),
   `ResourceTests.Finding_G7_DeepNesting_CrashesProcess` (1 000 and 100 000, in the child process
   `tests/AltaSoft.Simpra.Crash`).
 
@@ -232,8 +245,12 @@ These are stated, not proven. A guarantee that depends on them is only as good a
 - **Holds when:** the model's data matches its declared types (`Heap.conforms`); host functions
   return values of their declared type, fail only by throwing, and the regex fails only with a
   timeout or a parse error (`Host.fnConforms`); host functions return only well-formed shapes: no
-  lists of lists, no dictionaries of lists (`Host.sigWf`). The C# type system ensures the first;
-  the others are part of H1.
+  lists of lists, no dictionaries of lists (`Host.sigWf`). Host results also never point at a list
+  the script created during the run (part of `Host.fnConforms`): every list a host function returns
+  already existed when the run started. This excludes, for example, a host function that returns
+  the list argument it was given. That is safe in C#, which passes the host a copy, but the
+  theorem does not cover it. The C# type system ensures the first hypothesis; the others are part
+  of H1.
 - **Prevents:** run-time "impossible" states such as adding a string to a number after
   compilation succeeded.
 - **Status: Proven-conditional.** The model's compile-time type check mirrors C#'s compile-time
@@ -262,8 +279,11 @@ These are stated, not proven. A guarantee that depends on them is only as good a
   (`SimpraException`).
 - **Holds when:** the statements before it compile.
 - **Prevents:** a script silently reading the wrong value or shadowing model data.
-- **Status: Partially holds.** Undeclared use, redeclaration and shadowing of model properties
-  are proven. A reserved word as a name (`let return = 1`) throws `NullReferenceException` at
+- **Status: Partially holds.** Proven only in these forms, each after statements that compile: a
+  top-level `return x` where `x` is undeclared (`G12_undeclared`), and a top-level `let x = …` where
+  `x` is already declared (`G12_noRedeclare`) or is a model property (`G12_noRootShadow`). An
+  undeclared variable used elsewhere (inside a larger expression, a branch or an assignment) is not
+  covered by a theorem; the C# test checks `return y + 1`. A reserved word as a name (`let return = 1`) throws `NullReferenceException` at
   compile time instead of a `SimpraException` (F24); this is in the parser, which is not modelled
   (H3). A `let` inside a branch is visible after the branch (program scope); after a
   branch that did not run, the variable is missing.
@@ -307,7 +327,7 @@ These are stated, not proven. A guarantee that depends on them is only as good a
   dictionary (missing value for reference-type values), and `substring` with out-of-range start or count (it clamps). A `substring` start or
   count outside the 32-bit integer range gives `OverflowException` (documented; `G15_substringErrors`). Findings: a null
   dictionary key throws `ArgumentNullException`; `substring('abc', 2, 2147483647)`, where start +
-  count wraps the 32-bit range, throws `ArgumentOutOfRangeException`; index writes out of range throw (F15). A missing
+  count wraps the 32-bit range, throws `ArgumentOutOfRangeException` (both F17); index writes out of range throw (F15). A missing
   key of a dictionary of a value type (`Dictionary<string, decimal>`) reads as a present 0 (F11).
 - **Evidence:** `G15_listIndexErrors`, `G15_listIndexOutOfRange`, `G15_dictRead`,
   `G15_dictRead_value`, `G15_dictNullKey`, `G15_substringErrors`,
@@ -337,9 +357,13 @@ These are stated, not proven. A guarantee that depends on them is only as good a
 `decimal`, `int`, `bool` or `DateTime` as `default(T)`: 0, false or `DateTime.MinValue`, and
 `has value` is true. For example, with `Transfer` null, `Transfer.Amount has value` is true and
 `Transfer.Amount` is 0. Nullable members (`decimal?`, `string`) are missing as expected. Nothing
-throws, so this is not a safety violation in the strict sense. The hazard is that it **silently
-masks missing data**: a rule such as `when Transfer.Amount < 1000 then 'approve'` approves a
-transfer that does not exist, and `has value` cannot detect it. The model reproduces the C#
+throws, so this is not a safety violation in the strict sense. The hazard is that it **hides
+missing data from `has value`**: a guarded rule such as `when Transfer.Amount has value and
+Transfer.Amount < 1000 then 'approve'` approves a transfer that does not exist, because the guard
+cannot see that the amount is missing. For a nullable member the same guard works. Comparisons and
+arithmetic do not differ between the two: they read any missing number as 0 (`Nint1 < 5` is true
+for a missing `Nint1`), so the unguarded `when Transfer.Amount < 1000 then 'approve'` approves a
+missing amount for nullable and non-nullable members alike. The model reproduces the C#
 behaviour exactly. The tests stay `Finding_*` until the owner decides whether it is intended
 (then they become `Guarantee_*` and the spec changes) or a bug (then reads become missing).
 
@@ -445,7 +469,7 @@ exception into a `SimpraException` with the script position).
 | F15 | G8, G15, G17 | `let a = [10, 20]` then `a[5] = 1`, `a[0] = 1`, `a[-1] = 1`; `DefaultMutable` `Values[5] = 1`, `NullList[1] = 1` | Same: run, `ArgumentOutOfRangeException` | `SimpraException` or no-op | Undocumented exception | Wrap, or bounds-check the write | `ErrorWhitelistTests.Finding_G17_RunTimeRawExceptions` | `execAssign` (Eval.lean); `KnownUnlisted` |
 | F16 | G16, G17 | `DefaultMutable`: `NullChild.Name = 'x'` | Same: run, `NullReferenceException` | No-op or `SimpraException` | Undocumented exception | Wrap, or null-check the write target | `ErrorWhitelistTests.Finding_G17_RunTimeRawExceptions` | `G16_writeThroughNull`; `KnownUnlisted` |
 | F17 | G15, G17 | `D[NullStr]` (null key); `substring('abc', 2, 2147483647)` | Same: run, `ArgumentNullException`; `ArgumentOutOfRangeException` (integer wrap) | Missing value; clamp to `'bc'` | Undocumented exception | Wrap; null-check the key; clamp with 64-bit arithmetic | `ErrorWhitelistTests.Finding_G17_RunTimeRawExceptions` | `G15_dictNullKey`, `G15_substringErrors`; `KnownUnlisted` |
-| F18 | G9, G17 | `round(1, 100)`, `round(1.5, 100)`, `round(1.5, -1)`; `'a' * -1`; `date('9999-01-01') + date('9999-01-01')`, `date('0001-01-01') - date('9999-01-01')`; `let a = [1]; return length(a / a)` | Same: run, `ArgumentOutOfRangeException` (first three), `InvalidOperationException` (list division; no error when the branch never runs) | `SimpraException`, a documented overflow, or `''` for a negative repeat; list division rejected at compile time | Undocumented exception | Wrap; reject list `/` at compile time | `ErrorWhitelistTests.Finding_G17_RunTimeRawExceptions`, `ErrorWhitelistTests.Guarantee_G17_ListDivisionInUnreachedBranch_DoesNotThrow` | `callFn`, `binOp` (Eval.lean), `checkTicks` (Prims.lean); `KnownUnlisted` |
+| F18 | G9, G17 | `round(1, 100)`, `round(1.5, 100)`, `round(1.5, -1)`; `'a' * -1`; `date('9999-01-01') + date('9999-01-01')`, `date('0001-01-01') - date('9999-01-01')`; `let a = [1]; return length(a / a)` | Same: run, `ArgumentOutOfRangeException` (all but the list division), `InvalidOperationException` (list division; no error when the branch never runs) | `SimpraException`, a documented overflow, or `''` for a negative repeat; list division rejected at compile time | Undocumented exception | Wrap; reject list `/` at compile time | `ErrorWhitelistTests.Finding_G17_RunTimeRawExceptions`, `ErrorWhitelistTests.Guarantee_G17_ListDivisionInUnreachedBranch_DoesNotThrow` | `callFn`, `binOp` (Eval.lean), `checkTicks` (Prims.lean); `KnownUnlisted` |
 | F19 | G18, G17 | `number('abc')`, `date('x')` | Same: run, `FormatException` | Missing value or `SimpraException` | Undocumented exception | Wrap (or `TryParse` returning missing) | `ErrorWhitelistTests.Finding_G18_ConversionFailure_ThrowsFormatException` | `G18_number`, `G18_date`; `KnownUnlisted` |
 | F20 | G19, G17 | `sum([])`, `[] any in [1]`, `[] all in [1]` (literal `[]`) | Same: compile, `InvalidOperationException` | `[]` is an empty list, or `SimpraException` | Undocumented exception | Type the empty literal from context, or Wrap | `ErrorWhitelistTests.Finding_G19_EmptyListLiteral_ThrowsInvalidOperationException` | `G19_sum` docstring; `.list []` rejected in Static.lean |
 | F21 | G17 | `'abc' matches '['` | Same: run, `RegexParseException` | `SimpraException` or false | Undocumented exception | Wrap; validate literal patterns at compile time | `ErrorWhitelistTests.Finding_G17_InvalidRegex_ThrowsRegexParseException` | `Host.fnConforms` (regex errors); `KnownUnlisted` |
@@ -456,7 +480,9 @@ exception into a `SimpraException` with the script position).
 
 ### Model and library disagreements
 
-None are open. Two were found and resolved by changing the model to match C#:
+None that a test has found are open, but the comparison is not complete: some behaviour is not
+modelled or not confirmed (see "Not modelled" above and the `UNVERIFIED` tags in the Lean source).
+Two disagreements were found and resolved by changing the model to match C#:
 
 - **Value-type defaults** (F11, F12). The model now tracks .NET nullability where it changes a
   value (`Schema.valueType`, the value-type flag of dictionaries, `Ty.nullRead`). `G15_dictRead`
@@ -475,11 +501,15 @@ None are open. Two were found and resolved by changing the model to match C#:
   evaluator; the theorem itself is trivial.
 - **G6's positive result is narrow.** `G6_linear_concatFragment` covers single expressions of
   string literals, `+` and `when`, with no variables; variables are where the growth happens.
-- **G3 and G12 assume the earlier statements compile**, because C# reports the first error.
+- **G3 and G12 assume the earlier statements compile**, because C# reports the first error. They
+  also cover only the positions stated: for G3 the top level and the then-block of a top-level
+  `if`; for G12 a top-level `return x` or `let`.
 - **G1 and G2 describe successful runs.** The trace of a run that fails part-way is not modelled.
 - **G10 needs `Host.sigWf`** (no lists of lists or dictionaries of lists from host functions), one
   hypothesis more than first planned. Without it the model has a counterexample. The witness
-  `G10_hypotheses_satisfiable` is weak: its host function always throws.
+  `G10_hypotheses_satisfiable` is weak: its host function always throws. `G1_cex_hostObject` meets
+  all the G10 hypotheses with a host function that successfully returns an object. No witness has a
+  host function that returns a list.
 - **`G2_cex_nonConforming` is a model artifact**: a C# `Dictionary<string, decimal>` cannot hold a
   list. It shows why G2 needs the conformance hypothesis.
 - **Corpus:** compile errors are matched by kind, not by message. Missing strings and booleans are

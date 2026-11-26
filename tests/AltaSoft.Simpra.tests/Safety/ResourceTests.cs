@@ -6,6 +6,11 @@ namespace AltaSoft.Simpra.Tests.Safety
     /// <summary>
     /// G4/G6/G7 (resource limits): nesting depth (stack), output size (memory) and regex running time.
     /// </summary>
+    /// <remarks>
+    /// The class is in a non-parallel collection: the regex test compares running times, which other tests running
+    /// at the same time would distort.
+    /// </remarks>
+    [Collection(NonParallelCollection.Name)]
     public class ResourceTests
     {
         private const string CrashProject = "AltaSoft.Simpra.Crash";
@@ -21,7 +26,8 @@ namespace AltaSoft.Simpra.Tests.Safety
         public void Guarantee_G7_ModerateNesting_Compiles(int depth, bool async)
         {
             // Only depths that the child process AltaSoft.Simpra.Crash survived are run in the test host:
-            // 200 passes in Debug and Release on the 1 MB child thread, 300 already overflows in Release (see Finding_G7_DeepNesting_CrashesProcess).
+            // 200 passed in Debug and Release on the 1 MB child thread on Windows, 300 already overflows in Release
+            // (see Finding_G7_DeepNesting_CrashesProcess).
             var result = SafetyRunner.Run<decimal, SafetyModel>(new SafetyModel(), Nested(depth), async);
 
             Assert.Equal(1m, result);
@@ -29,10 +35,11 @@ namespace AltaSoft.Simpra.Tests.Safety
 
         [Theory]
         [Trait("Category", "SafetyGuarantee")]
-        [InlineData(200, false)]
-        [InlineData(200, true)]
+        [InlineData(100, false)]
+        [InlineData(100, true)]
         public void Guarantee_G7_ModerateNesting_RunsInChildProcess(int depth, bool async)
         {
+            // 100, not the 200 measured on Windows: stack frame sizes on Linux (CI) were not measured, so the margin is kept wide.
             var (exitCode, _) = RunChild(Nested(depth), async);
 
             Assert.Equal(0, exitCode);

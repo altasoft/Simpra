@@ -127,6 +127,54 @@ theorem G3_mutableRejected (h : Host) (S : Schema) (heap : Heap) (cs : Bool) (pr
   unfold tcStmt
   simp [hce]
 
+/-- A block checked from a state that cannot enable mutability fails at a `$mutable on` that
+follows a prefix that checks. -/
+theorem tcBlock_mutableRejected (h : Host) (S : Schema) (ts : TState) (hce : ts.canEnable = false)
+    (pre post : List Stmt) (b : BTy) (ts1 : TState) (hpre : tcBlock h S pre ts = .ok (b, ts1)) :
+    tcBlock h S (pre ++ .directive .mutable true :: post) ts =
+      .error (.compile "Cannot enable mutable state in this context") := by
+  have hf := tcBlock_facts h S pre ts b ts1 hpre
+  have hce1 : ts1.canEnable = false := by rw [hf.2.1]; exact hce
+  rw [tcBlock_append h S pre ts b ts1 _ hpre (by simp)]
+  unfold tcBlock
+  unfold tcStmt
+  simp [hce1]
+
+/-- **G3 (in a branch).** Under `Mutability.immutable`, a `$mutable on` in the then-block of an
+`if` (one level deep, after a prefix of the then-block) fails with a compile-time
+`SimpraException`, whatever the condition's value: the branch need never run. Provisos as in
+`G3_mutableRejected`: the statements before the `if`, its condition and the statements of the
+then-block before the directive typecheck (C# visits them first). The `else if` arms, the
+`else` block and the statements after the `if` are arbitrary, because the then-block is checked
+before them. Deeper nesting and directives in `else`/`else if` blocks are not covered by a
+theorem. -/
+theorem G3_mutableRejected_inBranch (h : Host) (S : Schema) (heap : Heap) (cs : Bool)
+    (pre post bpre bpost : List Stmt) (c : Expr) (rest : List (Expr × List Stmt))
+    (els : Option (List Stmt)) (b b' : BTy) (tc : Ty) (ts1 ts2 : TState)
+    (hpre : tcBlock h S pre (TState.init ⟨cs, .immutable⟩) = .ok (b, ts1))
+    (hc : tcExpr h S ts1.vars c = .ok tc)
+    (hbpre : tcBlock h S bpre ts1 = .ok (b', ts2)) :
+    ∃ m, run h S ⟨cs, .immutable⟩ heap
+        (.block (pre ++ .ifElse ((c, bpre ++ .directive .mutable true :: bpost) :: rest) els :: post)) =
+      .error (.compile m) := by
+  have hf := tcBlock_facts h S pre _ b ts1 hpre
+  have hce : ts1.canEnable = false := by rw [hf.2.1]; rfl
+  have hin := tcBlock_mutableRejected h S ts1 hce bpre bpost b' ts2 hbpre
+  refine ⟨"Cannot enable mutable state in this context", run_prefix_error hpre (by simp) ?_⟩
+  unfold tcBlock
+  unfold tcStmt
+  simp [hc, hin]
+
+/-- **G3, concrete.** `if false then $mutable on end; return 1` under `Immutable` is a
+compile-time error, for every host, schema and heap. -/
+theorem G3_mutableRejected_deadBranch (h : Host) (S : Schema) (heap : Heap) (cs : Bool) :
+    ∃ m, run h S ⟨cs, .immutable⟩ heap
+        (.block [.ifElse [(.bool false, [.directive .mutable true])] none, .ret (.num 1)]) =
+      .error (.compile m) :=
+  G3_mutableRejected_inBranch h S heap cs [] [.ret (.num 1)] [] [] (.bool false) [] none
+    .void .void .bool (TState.init ⟨cs, .immutable⟩) (TState.init ⟨cs, .immutable⟩)
+    (by simp [tcBlock]) (by simp [tcExpr]) (by simp [tcBlock])
+
 /-! ## G12: scope -/
 
 /-- **G12 (scope): use of an undeclared variable.** A `return x`, where `x` is neither a root

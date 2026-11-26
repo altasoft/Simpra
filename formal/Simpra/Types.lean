@@ -115,7 +115,7 @@ null dictionary (`HandleDictionaryIndexAccess`, cs:579-601). `vt` is .NET nullab
 non-nullable value type gives its present default, anything else the missing value. -/
 def nullRead (vt : Bool) (t : Ty) : Value := if vt then t.dflt else t.missing
 
-/-- Value typing. `kind o` is the static type (`obj c` or `dict v`) of heap object `o`. Each
+/-- Value typing. `kind o` is the static type (`obj c` or `dict v vt`) of heap object `o`. Each
 missing value has its own type, so `.obj none` (a null object) inhabits only `obj`/`dict`.
 Under `run` the evaluator produces typed missing values only (`State.schema`/`tys`). -/
 def admits (kind : ObjId → Option Ty) (lists : Ref → List Value) : Ty → Value → Prop

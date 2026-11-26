@@ -25,6 +25,11 @@ namespace AltaSoft.Simpra.Tests.Safety
             ["DL['k'] += 4\r\nreturn 1", "mutable"],
             ["set_Amount(7)\r\nreturn Amount", "mutable"]);
 
+        // G3: at the top level, and in an `if` branch that never runs (the check is at compile time).
+        public static IEnumerable<object[]> MutableOnScripts() => SafetyAssert.OnBothPaths(
+            ["$mutable on\r\nAmount = 1\r\nreturn Amount"],
+            ["if false then\r\n$mutable on\r\nend\r\nAmount = 1\r\nreturn Amount"]);
+
         public static IEnumerable<object[]> LocalListCopies() => SafetyAssert.OnBothPaths(
             ["let l = Values\r\nl += 4\r\nreturn length(l)", "immutable", 4m],
             ["let l = Values\r\nl += 4\r\nreturn length(l)", "defaultImmutable", 4m],
@@ -136,15 +141,18 @@ namespace AltaSoft.Simpra.Tests.Safety
 
         [Theory]
         [Trait("Category", "SafetyGuarantee")]
-        [InlineData(false)]
-        [InlineData(true)]
-        public void Guarantee_G3_MutableOnRejectedUnderImmutable(bool async)
+        [MemberData(nameof(MutableOnScripts))]
+        public void Guarantee_G3_MutableOnRejectedUnderImmutable(string code, bool async)
         {
-            const string code = "$mutable on\r\nAmount = 1\r\nreturn Amount";
+            // Immutable is also the default option, so the second call checks the default.
+            // The message is asserted so that a parse error in the script cannot pass for the rejection.
             var model = new SafetyModel();
 
-            Assert.Throws<SimpraException>(() => SafetyRunner.Run<decimal, SafetyModel>(model, code, async, s_immutable));
-            Assert.Throws<SimpraException>(() => SafetyRunner.Run<decimal, SafetyModel>(model, code, async));
+            var explicitImmutable = Assert.Throws<SimpraException>(() => SafetyRunner.Run<decimal, SafetyModel>(model, code, async, s_immutable));
+            var defaultOptions = Assert.Throws<SimpraException>(() => SafetyRunner.Run<decimal, SafetyModel>(model, code, async));
+
+            Assert.Contains("Cannot enable mutable state", explicitImmutable.Message, StringComparison.Ordinal);
+            Assert.Contains("Cannot enable mutable state", defaultOptions.Message, StringComparison.Ordinal);
             AssertUnchanged(model);
         }
 
