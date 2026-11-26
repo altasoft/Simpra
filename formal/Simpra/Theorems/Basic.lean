@@ -191,7 +191,7 @@ theorem Ty.propOk_dict {u : Ty} (h : (Ty.dict u).propOk = true) :
     u.propOk = true ∧ ∀ w, u ≠ .list w := by
   cases u <;> simp_all [Ty.propOk]
 
-/-- A value admitted at a non-list type is not a present list. -/
+/-- A value of a non-list type (in the sense of `Ty.admits`) is not a present list. -/
 theorem Ty.admits_not_list {kind L u x} (hnl : ∀ w, u ≠ .list w) (h : Ty.admits kind L u x) :
     ∀ r, x ≠ .list (some r) := by
   intro r hx; subst hx

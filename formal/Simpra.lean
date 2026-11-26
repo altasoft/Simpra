@@ -16,3 +16,5 @@ import Simpra.Theorems.TcFacts
 import Simpra.Theorems.StmtSound
 import Simpra.Theorems.BlockSound
 import Simpra.Theorems.Soundness
+import Simpra.Theorems.TcStatic
+import Simpra.Theorems.Core
