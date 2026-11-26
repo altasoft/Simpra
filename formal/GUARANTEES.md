@@ -15,7 +15,7 @@ The most serious one: a short script with deeply nested parentheses crashes the 
 | # | Guarantee | Status |
 |---|---|---|
 | G1 | Capability confinement | **Violated** as specified (model-type methods, reflection reads). Proven-conditional in the model, with host results as trusted roots |
-| G2 | Immutability | Proven. Finding: writes to model lists are silently dropped |
+| G2 | Immutability | Proven for objects; Proven-conditional for lists (model conforms to its types). Finding: writes to model lists are silently dropped |
 | G3 | `$mutable on` rejected under `Immutable` | Proven |
 | G4 | Termination | Proven. Time is **not** bounded (G5, regex) |
 | G5 | Linear number of steps | Partially holds: steps ≤ size without chained comparisons; exponential with them |
@@ -54,7 +54,7 @@ These are stated, not proven. A guarantee that depends on them is only as good a
 
 | | Assumption | What it means in practice |
 |---|---|---|
-| H1 | Host members are safe | Model properties, external functions, **and every public method of the model type** (including inherited `System.Object` members such as `GetType()`) do no unsafe work and are deterministic. A host function that writes the model, reads files or throws is outside these guarantees. Objects a host member returns are trusted |
+| H1 | Host members are safe | Model properties, external functions, **and every public method of the model type** (including inherited `System.Object` members such as `GetType()`) do no unsafe work and are deterministic. A host function that writes the model or does I/O is outside these guarantees. An exception thrown by a host member passes through to the caller (allowed by G17). Objects a host member returns are trusted |
 | H2 | .NET primitives behave as documented | `Regex`, `decimal`, `DateTime`. Regex cost is not modelled. Decimal precision beyond 28 digits is not modelled |
 | H3 | The parser matches the grammar | The model starts from the syntax tree. Parser behaviour (reserved words, nesting depth, stack use) is outside the model |
 | H4 | Sync and async agree | `ExecuteAsync` has the same semantics as `Execute`. **Known violation:** an empty `if`/`else` block (finding F14) |
@@ -98,9 +98,10 @@ These are stated, not proven. A guarantee that depends on them is only as good a
   a reflection object) allows only property reads, never method calls. Non-public methods
   (`MemberwiseClone`, `Finalize`) and unknown names are a `SimpraException`. The model has no
   file, network or process effect at all; only host members could do such work (H1).
-- **Holds when (Lean):** every effect of a successful run is a property read on an object reachable
-  from the model or from a host result, a call to a function named in the program text, a write to
-  a script list, or a regex call. Host results count as trusted roots (H1).
+- **Holds when (Lean):** every effect of a successful run is a property read or write on an object
+  reachable from the model or from a host result, a call to a function named in the program text,
+  a list write, or a regex call. Host results count as trusted roots (H1). That model data is not
+  written in immutable mode, and model lists never, comes from G2, not G1.
 - **Prevents:** a rule author reading files, opening sockets or starting processes through the
   language itself.
 - **Evidence:** `G1_capability`; `G1_capability_rootOnly` (the stricter "model root only" form,
@@ -117,7 +118,8 @@ These are stated, not proven. A guarantee that depends on them is only as good a
 - **Holds when:** for model object properties, always. For model lists, when the model conforms to
   its declared types (as C#'s static types ensure; see G10).
 - **Prevents:** a rule author changing the host's data.
-- **Status: Proven**, with one finding. Reading a model list gives the script a copy, and writes
+- **Status: Proven** for object properties; **Proven-conditional** for lists (the model conforms
+  to its declared types). One finding. Reading a model list gives the script a copy, and writes
   to nested objects are rejected. But `Values[1] = 9` and `Values += 4` on a model list are
   **accepted and silently dropped**, under every option, including `DefaultMutable` (F10). The model
   is safe; the script author gets no error.
@@ -159,8 +161,8 @@ These are stated, not proven. A guarantee that depends on them is only as good a
 - **Guarantee (as specified):** evaluation time is bounded by a linear function of the script size.
 - **Status: Partially holds.** The number of evaluator steps is at most the script size when the
   script has no chained comparison (`x < 5 and > 0`). A chained comparison evaluates its left
-  operand twice, so nesting gives 2^n steps from a script of size 6n+1, and any host call in that
-  operand is repeated 2^n times (F5). Even the proven step bound is not a time bound: one step can
+  operand twice, so nesting gives at least 2^n steps from a script of size 6n+1, and a host call in
+  that operand is repeated 2^n times (F5). Even the proven step bound is not a time bound: one step can
   build a huge string or run a slow regex.
 - **Prevents (where it holds):** scripts whose run time explodes relative to their length.
 - **Evidence:** `G5_steps` (steps ≤ size with the left operand of each chained comparison counted
@@ -173,7 +175,7 @@ These are stated, not proven. A guarantee that depends on them is only as good a
 - **Guarantee (as specified):** the size of values is bounded linearly by the script size.
 - **Status: Violated.** `a = a + a` repeated k times builds a string (or, with `l += l`, a list)
   of length 2^(k+1). `'x' * k` builds k characters from three tokens. A script of about 30 lines
-  exhausts memory (F2, F3).
+  exhausts memory (estimated, not run) (F2, F3).
 - **Prevents (if it held):** a script exhausting server memory.
 - **Evidence:** `G6_cex_exponential` (a script of size at most 10n+10 whose result has length at
   least 2^n), `G6_cex_repeat`. The positive result `G6_linear_concatFragment` covers only single
@@ -296,7 +298,7 @@ These are stated, not proven. A guarantee that depends on them is only as good a
 
 - **Guarantee:** list indexes, dictionary keys and `substring` arguments out of range never throw.
 - **Status: Partially holds.** Safe: list reads (G8), a missing dictionary key or a null
-  dictionary, and `substring` with out-of-range start or count (it clamps). Findings: a null
+  dictionary (missing value for reference-type values), and `substring` with out-of-range start or count (it clamps). Findings: a null
   dictionary key throws `ArgumentNullException`; `substring('abc', 2, 2147483647)` throws
   `ArgumentOutOfRangeException` (integer wrap); index writes out of range throw (F15). A missing
   key of a dictionary of a value type (`Dictionary<string, decimal>`) reads as a present 0 (F11).
