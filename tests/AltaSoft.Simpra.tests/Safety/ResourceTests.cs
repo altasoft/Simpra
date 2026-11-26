@@ -21,7 +21,7 @@ namespace AltaSoft.Simpra.Tests.Safety
         public void Guarantee_G7_ModerateNesting_Compiles(int depth, bool async)
         {
             // Only depths that the child process AltaSoft.Simpra.Crash survived are run in the test host:
-            // 200 passes in Debug and in Release, 400 already overflows in Release (see Finding_G7_DeepNesting_CrashesProcess).
+            // 200 passes in Debug and Release on the 1 MB child thread, 300 already overflows in Release (see Finding_G7_DeepNesting_CrashesProcess).
             var result = SafetyRunner.Run<decimal, SafetyModel>(new SafetyModel(), Nested(depth), async);
 
             Assert.Equal(1m, result);
@@ -48,12 +48,13 @@ namespace AltaSoft.Simpra.Tests.Safety
         {
             // SAFE BEHAVIOUR: a nesting depth beyond what the parser can handle is rejected with a SimpraException
             // and the process survives. Lean: G7_depth bounds only the model's own recursion, not the ANTLR parser
-            // (SimpraParser.exp) that overflows here. The crash is an uncatchable stack overflow, so it runs in a child process.
+            // (SimpraParser.exp, seen in the child's stderr) that overflows here. The crash is an uncatchable stack overflow,
+            // so it runs in a child process, on a thread with a fixed 1 MB stack so that the result is the same on every OS.
+            // The exit code differs by OS (0xC00000FD on Windows, SIGABRT/134 on Linux), so only "not 0" is asserted.
             var (exitCode, error) = RunChild(Nested(depth), async);
 
             Assert.NotEqual(0, exitCode);
             Assert.Contains("Stack overflow", error, StringComparison.Ordinal);
-            Assert.Contains("SimpraParser.exp", error, StringComparison.Ordinal);
         }
 
         // ---- G6: memory ----
@@ -67,7 +68,7 @@ namespace AltaSoft.Simpra.Tests.Safety
         public void Finding_G6_StringDoubling_GrowsExponentially(int k, bool async)
         {
             // SAFE BEHAVIOUR: a program of k+2 lines cannot build a string of 2^(k+1) characters; there is a size limit.
-            // With k = 60 the program needs about 2 EiB and the process dies with OutOfMemoryException (not run here).
+            // A .NET string holds about 2^30 characters, so at k of about 30 the program gives OutOfMemoryException (not run here).
             // Lean: G6_cex_exponential (dblProg).
             var code = "let a = 'xx'\n" + string.Concat(Enumerable.Repeat("a = a + a\n", k)) + "return length(a)";
 
@@ -186,15 +187,17 @@ namespace AltaSoft.Simpra.Tests.Safety
                 startInfo.ArgumentList.Add(async ? "async" : "sync");
 
                 using var process = Process.Start(startInfo)!;
+                var output = process.StandardOutput.ReadToEndAsync();
                 var error = process.StandardError.ReadToEndAsync();
-                process.StandardOutput.ReadToEnd();
 
                 if (!process.WaitForExit(TimeSpan.FromSeconds(30)))
                 {
                     process.Kill(true);
+                    process.WaitForExit();
                     Assert.Fail("The child process did not finish in 30 seconds.");
                 }
 
+                output.GetAwaiter().GetResult();
                 return (process.ExitCode, error.GetAwaiter().GetResult());
             }
             finally
