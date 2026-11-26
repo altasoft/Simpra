@@ -67,6 +67,7 @@ def minMaxSig : Ty → Ty → Bool
 (binary.cs:15-33). Types/SimpraNumber.cs:85-90, SimpraString.cs:36-46, SimpraBool.cs:167-180,
 SimpraDate.cs:59-61, SimpraList.cs:38-45. -/
 def arithSig : BinOp → Ty → Ty → Option Ty
+  | _, .list (.list _), _ | _, _, .list (.list _) => none
   | .add, l, r =>
     match l, r with
     | .num, .num => some .num
@@ -103,10 +104,9 @@ def arithSig : BinOp → Ty → Ty → Option Ty
   | _, _, _ => none
 
 /-- `CompareTo` instance method (binary.cs:47-52): SimpraNumber.cs:128, SimpraBool.cs:158,
-SimpraDate.cs:102, and `Boolean.CompareTo(Boolean)`. UNVERIFIED: the binder also finds
-`Boolean.CompareTo(Object)` for a raw `bool` left operand with any other right operand. C#
-then compiles, and the call throws ArgumentException when run (a possible G17 finding). The
-model rejects it here, as a lookup miss. -/
+SimpraDate.cs:102, and `Boolean.CompareTo(Boolean)`. A raw `bool` left operand with any other
+right operand binds `Boolean.CompareTo(Object)`, and `Expression.Call` rejects the unboxed
+argument: ArgumentException at compile time (controller run: `(1 is 1) < 5`; see `cmpTy`). -/
 def cmpSig : Ty → Ty → Bool
   | .num, .num | .date, .date | .bool, .bool | .rbool, .rbool => true
   | _, _ => false
@@ -114,6 +114,11 @@ def cmpSig : Ty → Ty → Bool
 /-- `Expression.GreaterThan` etc. (binary.cs:35-45): only `SimpraNumber` and `SimpraDate`
 define the relational operators (SimpraNumber.cs:95-98, SimpraDate.cs:66-69); `System.Boolean`
 is not numeric. -/
+def cmpTy (l r : Ty) : Except Err Ty :=
+  if cmpSig l r then .ok .rbool
+  else if l = .rbool then argEx
+  else notFound "CompareTo"
+
 def chainSig : Ty → Ty → Bool
   | .num, .num | .date, .date => true
   | _, _ => false
@@ -126,26 +131,28 @@ def toBoolOk : Ty → Bool
   | _ => false
 
 /-- `ConvertToType(right, left.Type)` (tools.cs:424-478) when the target is a Simpra-typed
-local variable or list element, or a raw-`bool` variable. Identity, or an implicit operator:
-`SimpraNumber → bool` (SimpraNumber.cs:41), `bool → SimpraNumber` (:67),
-`bool ↔ SimpraBool` (SimpraBool.cs:160, 163). UNVERIFIED: a list of a different element
-type is rejected (`GetEnumerationElementType` on `SimpraList`). -/
+local variable or list element, or a raw-`bool` variable: identity, or `bool ↔ SimpraBool`
+(SimpraBool.cs:160, 163). There is no number/bool conversion. Controller run:
+`let x = 1; x = true` → InvalidOperationException. UNVERIFIED: the raw `bool ↔ SimpraNumber`
+direction (`implicit operator SimpraNumber(bool)`, SimpraNumber.cs:67, and `implicit operator
+bool`, :41) is also rejected, following that ruling; `bool ↔ SimpraBool` is by reading. A list
+of a different element type is rejected. -/
 def convVar (src dst : Ty) : Bool :=
   src = dst ||
   match src, dst with
-  | .num, .rbool | .rbool, .num | .rbool, .bool | .bool, .rbool => true
+  | .rbool, .bool | .bool, .rbool => true
   | _, _ => false
 
 /-- `ConvertToType(right, P)` where `P` is the raw .NET type of a model property that reads
 as `dst`. A Simpra type converts to its own .NET type by its implicit operator, a list
 element by element (`ConvertAll`), and an interop object through `.Value`. A `bool` property
-also accepts a raw `bool` (identity) and a SimpraNumber (`implicit operator bool`).
-UNVERIFIED: `bool → decimal` is rejected (true for `decimal`; an `int` property would accept
-it). Lists must have the same element type. -/
+also accepts a raw `bool` (identity). Controller run: `Amount = true` (decimal) →
+InvalidOperationException. UNVERIFIED: `SimpraNumber → bool` property is rejected too.
+Lists must have the same element type. -/
 def convProp (src dst : Ty) : Bool :=
   src = dst ||
   match src, dst with
-  | .rbool, .bool | .num, .bool => true
+  | .rbool, .bool => true
   | _, _ => false
 
 /-- `AddAndAssign`/`SubtractAndAssign` instance methods (binary.cs:94-104):
@@ -154,7 +161,7 @@ SimpraDate.cs:77-78, SimpraList.cs:50-54. -/
 def compoundSig (op : AddSub) : Ty → Ty → Bool
   | .num, .num | .bool, .bool | .date, .date => true
   | .str, .str => op == .add
-  | .list a, r => decide (r = a) || decide (r = .list a)
+  | .list a, r => !(Ty.list a).isNestedList && (decide (r = a) || decide (r = .list a))
   | _, _ => false
 
 /-- Built-ins: `InternalLanguageFunctions.GetMethod(name, argTypes)` with exact parameter
@@ -218,9 +225,10 @@ def indexTy : Ty → Ty → Except Err Ty
   | .str, _ => notFound "SimpraString.Substring (instance)"
   -- `HandleDictionaryIndexAccess` (cs:579-601): key `Expression.Convert(index, string)`
   | .dict v, ti => if ti = .str then .ok v else ioe
-  -- `SimpraList this[SimpraNumber]` (SimpraList.cs:24): `Expression.Convert(index,
-  -- SimpraNumber)` also accepts raw `bool` (`implicit operator SimpraNumber(bool)`, :67)
-  | .list e, ti => if ti = .num || ti = .rbool then .ok e else ioe
+  -- `SimpraList this[SimpraNumber]` (SimpraList.cs:24): the index must be a number.
+  -- Controller run: `l[true]` → InvalidOperationException. UNVERIFIED: a raw `bool` index is
+  -- rejected too (no number/bool conversion, as in `convVar`).
+  | .list e, ti => if ti = .num then .ok e else ioe
   -- no indexer (cs:304). UNVERIFIED: a model class with an indexer is not modelled.
   | _, _ => ioe
 
@@ -232,6 +240,10 @@ def listLitTy : List Ty → Except Err Ty
   | [] => ioe
   | t0 :: ts =>
     if t0 = .rbool then ioe
+    -- lists of lists (controller run: `[[1],[2]] + [[3]]` → SimpraException). UNVERIFIED: which
+    -- node throws; the model rejects the literal.
+    else if (match t0 with | .list _ => true | _ => false) then
+      .error (.compile "Lists of lists are not supported")
     else if ts.all (fun t => t.simpra = t0) then .ok (.list t0) else ioe
 
 /-- Is `x` a property of the root model (`GetModelProperty`, tools.cs:347)? -/
@@ -288,7 +300,7 @@ def tcExpr (h : Host) (S : Schema) (vars : List (String × Ty)) : Expr → Excep
   | .cmp _ l r => do
     let tl ← tcExpr h S vars l
     let tr ← tcExpr h S vars r
-    if cmpSig tl tr then .ok .rbool else notFound "CompareTo"
+    cmpTy tl tr
   | .and l r | .or l r => do
     -- both visited, then `ConvertToBool` left, right (cs:154-169)
     let tl ← tcExpr h S vars l

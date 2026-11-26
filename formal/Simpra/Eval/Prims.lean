@@ -23,12 +23,23 @@ def ActiveOpts.ofOpts (o : Opts) : ActiveOpts where
   canEnableMutable := o.mutability != .immutable
 
 /-- Evaluator state. `env` holds local variables (newest first); fresh list references come
-from `heap.next`. `trace` is chronological (oldest first). -/
+from `heap.next`. `trace` is chronological (oldest first).
+
+`schema` and `tys` are the static typing that `run` established with `typecheck`: the model
+schema and the declared variables' types. They are read-only. The evaluator uses them where C#
+uses a static type and the run-time value does not determine it:
+* the typed missing value read through a null object, a missing dictionary key, or an
+  out-of-range index;
+* built-in versus host dispatch of a call.
+
+`evalProgram` leaves them empty, and the evaluator then falls back to its run-time guesses. -/
 structure State where
   env : List (String × Value)
   heap : Heap
   opts : ActiveOpts
   trace : Trace
+  schema : Schema := ⟨"", fun _ _ => none⟩
+  tys : List (String × Ty) := []
 
 def Heap.setList (hp : Heap) (r : Ref) (l : List Value) : Heap :=
   { hp with lists := fun r' => if r' = r then l else hp.lists r' }
@@ -94,10 +105,17 @@ def isUntyped : Value → Bool
   | .obj none => true
   | _ => false
 
-/-- Binary operators: an untyped missing operand takes the other operand's type. -/
+def isScalar : Value → Bool
+  | .num _ | .str _ | .bool _ | .date _ => true
+  | _ => false
+
+/-- Binary operators: an untyped missing operand takes the other operand's type, when that
+type is a scalar. Next to a list, `.obj none` is a null object element (`Items + NullChild`)
+and stays as it is. Under `run` every value is typed (`State.schema`/`tys`), so this only
+matters for `evalProgram`. -/
 def unify (l r : Value) : Value × Value :=
-  if l.isUntyped && !r.isUntyped then (r.missingLike, r)
-  else if r.isUntyped && !l.isUntyped then (l, l.missingLike)
+  if l.isUntyped && r.isScalar then (r.missingLike, r)
+  else if r.isUntyped && l.isScalar then (l, l.missingLike)
   else (l, r)
 
 end Value

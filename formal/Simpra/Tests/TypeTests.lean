@@ -244,27 +244,75 @@ def rtrue : Expr := .binary .is (.num 1) (.num 1)
 #guard isCompile (errOf (evI [.ifElse [(.bool false, [.letDecl "a" (.num 1)])] none,
   .ret (.binary .add (.var "a") (.var "a"))]))
 
--- ── G10 hazards: typecheck accepts, the evaluator raises a type error (model, not C#) ──
--- null parent: `NullChild.Name is NullChild.Name` is untyped `.obj none` on both sides
-#guard tcOk (tcE (.binary .is (.member (.var "NullChild") "Name") (.member (.var "NullChild") "Name")))
-#guard isCompile (errOf (goE (.binary .is (.member (.var "NullChild") "Name") (.member (.var "NullChild") "Name"))))
--- implicit SimpraNumber → bool conversion on assignment to a raw-bool local
-#guard tcOk (tc [.letDecl "b" rtrue, .assign (.var "b") (.num 5)])
-#guard errOf (goI [.letDecl "b" rtrue, .assign (.var "b") (.num 5)]) == ioe
--- raw-bool list index (`implicit operator SimpraNumber(bool)`)
-#guard tcOk (tcE (.index (.var "Values") rtrue))
-#guard errOf (goE (.index (.var "Values") rtrue)) == ioe
--- SimpraNumber → `bool` property (`implicit operator bool`)
-#guard tcOk (typecheck noFns tSchema defMut (.block [.assign (.var "Flag") (.num 1)]))
-#guard errOf (go defMut [.assign (.var "Flag") (.num 1)]) == ioe
--- dictionary read: the evaluator has no dictionary semantics
-#guard errOf (goE (.index (.var "D") (.str "a"))) == ioe
-
--- ── UNVERIFIED: `Boolean.CompareTo(Object)` ──
--- raw bool vs raw bool uses `CompareTo(Boolean)`: accepted
+-- ── Controller runs of the real library (DefaultMutable) and evaluator agreement ──
+-- Every program below that typechecks runs without a type error (`exprErr`/`typeErr`).
+def goD (ss : List Stmt) : Res := go defMut ss
+/-- True when `run` does not fail with a type reject (`.compile` or IOE/ArgumentException). -/
+def noTypeErr (r : Res) : Bool :=
+  match r with
+  | .error (.compile _) => false
+  | .error (.unlisted "InvalidOperationException") => false
+  | .error (.unlisted "ArgumentException") => false
+  | _ => true
+-- `(1 is 1) < 5` → ArgumentException at compile time (`Boolean.CompareTo(Object)`)
+#guard errOf (goD [.ret (.cmp .lt rtrue (.num 5))]) == argEx
+#guard errOf (goD [.ret (.cmp .lt rtrue (.bool true))]) == argEx
+#guard errOf (goD [.ret (.num 1), .ret (.cmp .lt rtrue (.num 5))]) == argEx
+-- raw bool vs raw bool uses `CompareTo(Boolean)`: accepted (by reading)
 #guard retVal (goE (.cmp .lt (.binary .is (.num 1) (.num 2)) rtrue)) == some (bool true)
--- raw bool vs anything else: C# probably binds `CompareTo(Object)` and throws ArgumentException
--- when run; the model rejects it as a lookup miss
-#guard isCompile (errOf (goE (.cmp .lt rtrue (.num 5))))
+-- `NullChild.Name is NullChild.Name` → True (typed missing string through a null object)
+#guard retVal (goD [.ret (.binary .is (.member (.var "NullChild") "Name") (.member (.var "NullChild") "Name"))])
+  == some (bool true)
+#guard retVal (goE (.member (.var "NullChild") "Name")) == some (.str none)
+-- `NullChild is NullChild` → SimpraException (no op_Equality on an interop object)
+#guard isCompile (errOf (goD [.ret (.binary .is (.var "NullChild") (.var "NullChild"))]))
+-- `Amount = true` (decimal) and `let x = 1; x = true` → InvalidOperationException
+#guard errOf (goD [.assign (.var "Amount") (.bool true)]) == ioe
+#guard errOf (goD [.letDecl "x" (.num 1), .assign (.var "x") (.bool true)]) == ioe
+-- no number/bool conversion in either direction (UNVERIFIED for raw bool; see `convVar`)
+#guard errOf (goD [.letDecl "b" rtrue, .assign (.var "b") (.num 5)]) == ioe
+#guard errOf (goD [.assign (.var "Flag") (.num 1)]) == ioe
+-- raw bool ↔ SimpraBool still converts (by reading), and the evaluator agrees
+#guard retVal (goD [.letDecl "b" rtrue, .assign (.var "b") (.bool false), .ret (.var "b")]) == some (bool false)
+#guard retVal (goD [.assign (.var "Flag") rtrue, .ret (.var "Flag")]) == some (bool true)
+-- `l[true]` → InvalidOperationException; a raw-bool index is rejected the same way
+#guard errOf (goD [.letDecl "l" (.list [.num 1]), .ret (.index (.var "l") (.bool true))]) == ioe
+#guard errOf (goD [.ret (.index (.var "Values") rtrue)]) == ioe
+-- Dictionary<string,string> D = {a: 'x'}: `D['a']` → 'x', `D['zz']` → missing string,
+-- `D['a'] is 'x'` → True
+#guard retVal (goD [.ret (.index (.var "D") (.str "a"))]) == some (str "x")
+#guard retVal (goD [.ret (.index (.var "D") (.str "zz"))]) == some (.str none)
+#guard retVal (goD [.ret (.binary .is (.index (.var "D") (.str "a")) (.str "x"))]) == some (bool true)
+#guard retVal (goD [.ret (.call "length" [.index (.var "D") (.str "zz")])]) == some (num 0)
+-- `[[1],[2]] + [[3]]` and `length([[1],[2]] + [[3]])` → SimpraException
+def nested (ns : List Nat) : Expr := .list (ns.map fun n => .list [.num (Dec.ofNat n)])
+#guard isCompile (errOf (goD [.ret (.binary .add (nested [1, 2]) (nested [3]))]))
+#guard isCompile (errOf (goD [.ret (.call "length" [.binary .add (nested [1, 2]) (nested [3])])]))
+-- `length(true)`, `round('a')` → SimpraException (no built-in overload, no host function)
+#guard isCompile (errOf (goD [.ret (.call "length" [.bool true])]))
+#guard isCompile (errOf (goD [.ret (.call "round" [.str "a"])]))
+-- `length(NullChild.Name)` → 0
+#guard retVal (goD [.ret (.call "length" [.member (.var "NullChild") "Name"])]) == some (num 0)
+-- built-in vs host is decided by static types: `string(1 is 1)` is not the built-in
+-- `string(SimpraBool)`; with a host declaring `string(bool)` the host is called
+def strHost : Host := { Host.sample with fnSig := fun f ts => if f = "string" && ts == [Ty.rbool] then some .str else none }
+#guard errOf (run strHost tSchema immut tHeap (.expr (.call "string" [rtrue]))) == some (.hostThrew "string")
+#guard retVal (run strHost tSchema immut tHeap (.expr (.call "string" [.bool true]))) == some (str "True")
+-- a null object next to a list stays a null element: `Items + NullChild` has 2 elements
+def listOut (r : Res) : Option (List Value) :=
+  match r with
+  | .ok (some (.list (some ref)), st) => some (st.heap.lists ref)
+  | _ => none
+#guard listOut (goD [.ret (.binary .add (.var "Items") (.var "NullChild"))]) == some [.obj (some 1), .obj none]
+#guard listOut (goD [.letDecl "l" (.var "Items"), .compound (.var "l") .add (.var "NullChild"), .ret (.var "l")])
+  == some [.obj (some 1), .obj none]
+#guard noTypeErr (goD [.letDecl "l" (.binary .add (.var "Items") (.var "NullChild")),
+  .compound (.var "l") .add (.var "NullChild")])
+-- out-of-range read on an empty list has the element type's missing value
+#guard retVal (goD [.ret (.member (.index (.binary .sub (.var "Items") (.var "Items")) (.num 1)) "Name")])
+  == some (.str none)
+-- a variable declared in an unreached branch reads as its typed default
+#guard retVal (goD [.ifElse [(.bool false, [.letDecl "s" (.str "a")])] none,
+  .ret (.binary .is (.var "s") (.var "s"))]) == some (bool true)
 
 end Simpra.TypeTests

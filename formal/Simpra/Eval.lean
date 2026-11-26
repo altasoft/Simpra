@@ -13,16 +13,22 @@ Big-step evaluator mirroring the C# runtime (the expression tree built by
   (`when true then 1 else 'a' end` → ArgumentException). It also performs every reject of
   `check`, so `run` does not call `check`. Declared variables start as the typed missing value
   of their static type (`Ty.missing`, C# `default(T)`).
-* The evaluator itself stays dynamically typed. It raises the same type rejects when
-  evaluation reaches them, with the C# exception kind:
-  - a `CallBuiltin*Method` miss (operator/method not found) is a `SimpraException` →
-    `.compile` (`typeErr`);
+* The evaluator dispatches on run-time values, but reads the static typing that `run` stores in
+  the state (`State.schema`/`tys`) in the two places where C# uses a static type that the
+  value does not determine:
+  - the typed missing value (`staticMissing`) read through a null object, for a missing
+    dictionary key, and for an out-of-range index;
+  - built-in versus host dispatch (`callFn`'s `builtin?`).
+
+  Its own type rejects are kept, with the C# exception kind:
+  - a `CallBuiltin*Method` miss is a `SimpraException` → `.compile` (`typeErr`);
   - an `Expression` factory failure (`Convert`, `Negate`, `Not`, `GreaterThan`,
     `NewArrayInit`, …) is an `InvalidOperationException` → `.unlisted` (`exprErr`).
-  These are only reachable through `evalProgram`, which has no static phase and is kept for
-  the Task 4b proofs, or where the evaluator is stricter than the typecheck. The second case
-  covers the untyped missing value `.obj none` and the implicit numeric/bool conversions; see
-  the G10 hazards in Tests/TypeTests.lean.
+
+  Under `run`, on a conforming heap and host (`Heap.conforms`, `Host.fnConforms`), a program
+  that typechecks is not known to reach any of them. Tests/TypeTests.lean has the agreement
+  guards. `evalProgram`, which has no static phase and is kept for the Task 4b proofs, can
+  reach them.
 * Missing values ("no value") do not propagate through operators: operators read `.Value`,
   i.e. the type default (0, "", false, MinValue) and return a present result
   (Types/SimpraNumber.cs:85-88, SimpraString.cs:36, SimpraBool.cs:38-41).
@@ -39,6 +45,20 @@ private def retBool (b : Bool) (st : State) : EvalM := .ok (.bool (some b), st)
 private def typeErr {α} (what : String) : Except Err α := .error (.compile s!"Method/operator not found: {what}")
 /-- An `Expression` factory rejecting operand types at compile time. -/
 private def exprErr {α} (exn : String := "InvalidOperationException") : Except Err α := .error (.unlisted exn)
+
+/-- The static type of `e` under the typing `run` recorded in the state (`typecheck`'s
+`tcExpr`), if there is one. -/
+def staticTy (h : Host) (e : Expr) (st : State) : Option Ty :=
+  match tcExpr h st.schema st.tys e with
+  | .ok t => some t
+  | .error _ => none
+
+/-- C#'s typed "no value" for expression `e` (`default(T)` / `T.NoValue`), from its static
+type; the untyped `.obj none` when there is no static typing (`evalProgram`). -/
+def staticMissing (h : Host) (e : Expr) (st : State) : Value :=
+  match staticTy h e st with
+  | some t => t.missing
+  | none => .obj none
 
 /-- Read a model property, recording `readProp`. A list property goes through
 `ConvertToSimpraType(_, convertLists := true)` → `NewSimpraList` (tools.cs:106-108, 518-569):
@@ -256,7 +276,7 @@ def binOp (h : Host) (op : BinOp) (l r : Value) (st : State) : EvalM :=
       | .div => .error (Err.unlisted "InvalidOperationException")
       | _ => typeErr "list //"
     | .list a, x =>
-      if op == .add && allSame x (st.elems a) && !x.isUntyped then newList (st.elems a ++ [x]) st
+      if op == .add && allSame x (st.elems a) then newList (st.elems a ++ [x]) st
       else typeErr "list operator"
     | _, _ => typeErr "binary operator"
 
@@ -293,20 +313,32 @@ def unOp (op : UnOp) (v : Value) : Except Err Value :=
   -- Expression.Negate/Not/UnaryPlus: InvalidOperationException (controller run: `not 5`, `-'a'`)
   | _, _ => exprErr
 
-/-- List element read `this[SimpraNumber]` (Types/SimpraList.cs:24-30): `i = index - 1`;
-in range → `Value[(int)i]`, else the element type's `NoValue`. -/
-def indexRead (v iv : Value) (st : State) : EvalM :=
+/-- Index read (SimpraParserVisitor.cs:258-305). `miss` is the typed missing value of the whole
+index expression (`staticMissing`).
+* List element `this[SimpraNumber]` (Types/SimpraList.cs:24-30): `i = index - 1`; in range →
+  `Value[(int)i]`, else the element type's `NoValue`.
+* Dictionary (`HandleDictionaryIndexAccess`, cs:579-601): `TryGetValue`, else `default(V)`.
+  Controller run: `D['a']` → 'x', `D['zz']` → missing string. -/
+def indexRead (v iv : Value) (miss : Value) (st : State) : EvalM :=
   match v, iv with
   | .list rf, .num ix => do
     let xs := st.elems rf
     let i ← (numD ix).sub 1 |>.checked
     if Dec.cmp i 0 != .lt && Dec.cmp i (Dec.ofNat xs.length) == .lt then
       ret (xs.getD i.truncNat (.obj none)) st
+    else if !miss.isUntyped then ret miss st
     else
       ret (match xs with
         | x :: _ => x.missingLike
-        | [] => .obj none) st -- UNVERIFIED: element type unknown for an empty list
-  | .obj none, _ => ret (.obj none) st
+        | [] => .obj none) st -- no static typing: element type unknown for an empty list
+  -- a null dictionary reads as `default(V)` (the `notNull` test, cs:591)
+  | .obj none, _ => ret miss st
+  -- `TryGetValue(null)` throws ArgumentNullException when run (a G17 finding)
+  | .obj (some _), .str none => .error (.unlisted "ArgumentNullException")
+  | .obj (some o), .str (some k) =>
+    match st.heap.objs o k with
+    | some x => ret x (st.emit (.readProp o k))
+    | none => ret miss st
   -- `"abc"[1]`: `CallBuiltinInstanceMethod(_, "Substring")` finds only the *static*
   -- `SimpraString.Substring` (SimpraParserVisitor.cs:269-273, tools.cs:132-140) → compile error.
   | .str _, _ => typeErr "SimpraString.Substring (instance)"
@@ -316,11 +348,15 @@ def indexRead (v iv : Value) (st : State) : EvalM :=
 
 /-- Built-in functions (InternalLanguageFunctions.cs), else the host (`CallFunction`,
 tools.cs:177-226) which records `hostCall`. A built-in name with no matching overload also
-goes to the host (`IsSimpraBuiltinMethod`, tools.cs:16-25). -/
-def callFn (h : Host) (f : String) (args : List Value) (st : State) : EvalM :=
+goes to the host (`IsSimpraBuiltinMethod`, tools.cs:16-25). C# decides this by the arguments'
+*static* types; `builtin? = some b` is that decision (`builtinSig` on the static argument types,
+from `run`'s typing). With `none` (no static typing) the run-time values decide. Controller run:
+`length(true)`, `round('a')` → SimpraException (function not found). -/
+def callFn (h : Host) (f : String) (args : List Value) (builtin? : Option Bool) (st : State) : EvalM :=
   let host : EvalM := do
     let st := st.emit (.hostCall f)
     ret (← h.fn f args) st
+  if builtin? == some false then host else
   match f, args with
   -- InternalLanguageFunctions.cs:15-22; missing string/list has Value "" / [] → 0.
   -- UNVERIFIED: C# has no `length` overload for lists of objects/lists (would go to the host).
@@ -394,20 +430,25 @@ def evalExpr (h : Host) : Expr → State → EvalM
       | none => .error (.compile s!"Identifier '{x}' not found")
   | .call f args, st => do
     let (vs, st) ← evalList h args st
-    callFn h f vs st
+    let builtin? := match tcExprs h st.schema st.tys args with
+      | .ok ts => some (builtinSig f ts).isSome
+      | .error _ => none
+    callFn h f vs builtin? st
   | .member e p, st => do
     -- Null parent → default (SimpraParserVisitor.cs:227-253, NullSafetyTests.cs:540-590).
     let (v, st) ← evalExpr h e st
     match v with
     | .obj (some o) => readProp o p st
-    | .obj none => ret (.obj none) st
+    -- `Condition(notNull, prop, default(P))` (cs:227-253): the property type's missing value.
+    -- Controller runs: `NullChild.Name is NullChild.Name` → true, `length(NullChild.Name)` → 0.
+    | .obj none => ret (staticMissing h (.member e p) st) st
     -- Expression.Property on a type without that property: ArgumentException.
     -- UNVERIFIED (not run): exception kind.
     | _ => exprErr "ArgumentException"
   | .index e i, st => do
     let (v, st) ← evalExpr h e st
     let (iv, st) ← evalExpr h i st
-    indexRead v iv st
+    indexRead v iv (staticMissing h (.index e i) st) st
   | .hasValue e, st => do
     -- ISimpraType.HasValue (SimpraParserVisitor.cs:172-191)
     let (v, st) ← evalExpr h e st
@@ -680,7 +721,8 @@ of its static type. A block without `return` yields `none` (`default(TResult)`, 
 def run (h : Host) (S : Schema) (o : Opts) (heap : Heap) (p : Program) : Except Err (Option Value × State) := do
   let vars ← typecheck h S o p
   let opts := ActiveOpts.ofOpts o
-  let st : State := { env := vars.map (fun (x, t) => (x, t.missing)), heap, opts, trace := [] }
+  let st : State :=
+    { env := vars.map (fun (x, t) => (x, t.missing)), heap, opts, trace := [], schema := S, tys := vars }
   match p with
   | .block ss => execBlock h ss st
   | .expr e => do

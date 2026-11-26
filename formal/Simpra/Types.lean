@@ -64,6 +64,12 @@ def isScalar : Ty → Bool
   | .num | .str | .bool | .date => true
   | _ => false
 
+/-- A list whose elements are lists. Controller run: `[[1],[2]] + [[3]]` and
+`length([[1],[2]] + [[3]])` → SimpraException; the model rejects lists of lists. -/
+def isNestedList : Ty → Bool
+  | .list (.list _) => true
+  | _ => false
+
 /-- `default(T)` of a declared variable (SimpraParserVisitor.cs:63-65): a Simpra struct's
 default has `HasValue = false`; raw `bool` defaults to `false`. A `default(SimpraList)` has a
 null `Value` (UNVERIFIED: modelled as a missing list). -/
@@ -76,11 +82,11 @@ def missing : Ty → Value
   | .list _ => .list none
   | .obj _ | .dict _ => .obj none
 
-/-- Value typing. `kind o` is the static type (`obj c` or `dict v`) of heap object `o`.
-The untyped missing value `.obj none`, which the evaluator produces for a property of a null
-object and for an out-of-range read on an empty list, inhabits every type. -/
+/-- Value typing. `kind o` is the static type (`obj c` or `dict v`) of heap object `o`. Each
+missing value has its own type, so `.obj none` (a null object) inhabits only `obj`/`dict`.
+Under `run` the evaluator produces typed missing values only (`State.schema`/`tys`). -/
 def admits (kind : ObjId → Option Ty) (lists : Ref → List Value) : Ty → Value → Prop
-  | _, .obj none => True
+  | .obj _, .obj none | .dict _, .obj none => True
   | .num, .num _ => True
   | .str, .str _ => True
   | .bool, .bool _ => True
