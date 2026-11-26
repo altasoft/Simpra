@@ -149,16 +149,13 @@ namespace AltaSoft.Simpra.Tests.Safety
             }
         }
 
-        private static string SimpraTypeName(string kind)
+        private static string SimpraTypeName(string kind) => kind switch
         {
-            return kind switch
-            {
-                "number" => "SimpraNumber",
-                "string" => "SimpraString",
-                "bool" => "SimpraBool",
-                _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown missing-value kind in expected.json")
-            };
-        }
+            "number" => "SimpraNumber",
+            "string" => "SimpraString",
+            "bool" => "SimpraBool",
+            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown missing-value kind in expected.json")
+        };
 
         private static Dictionary<string, JsonElement> LoadExpected()
         {

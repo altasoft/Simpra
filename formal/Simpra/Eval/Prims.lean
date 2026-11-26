@@ -99,8 +99,11 @@ def sameCtor : Value → Value → Bool
 
 /-- `.obj none` doubles as the *untyped* missing value: the model has no static types, so a
 missing parent object's property, an unassigned `let` variable, and an out-of-range read on an
-empty list all yield it. UNVERIFIED: C# yields the static type's default instead (e.g.
-NullSafetyTests.cs:540 — a non-nullable `decimal` property of a null parent reads as present 0). -/
+empty list all yield it. CONFIRMED (Task 7): for a non-nullable .NET value type C# yields the
+type's default instead, a *present* value (a non-nullable `decimal` property of a null parent, or
+a missing key of a `Dictionary<string, decimal>`, reads as present 0; `has value` is true). The
+model does not track .NET nullability, so its missing value is the nullable reading (see
+formal/FINDINGS.md, Finding_G16_NullParentValueTypeMember_IsPresentDefault). -/
 def isUntyped : Value → Bool
   | .obj none => true
   | _ => false
