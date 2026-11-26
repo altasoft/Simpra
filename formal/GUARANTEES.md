@@ -25,16 +25,17 @@ The most serious one: a short script with deeply nested parentheses crashes the 
 | G9 | Failures are catchable exceptions | Partially holds: G7 is an uncatchable crash; some errors are raw .NET exceptions |
 | G10 | Type soundness | Proven-conditional |
 | G11 | Determinism | Proven-conditional (host, culture). Finding: `GetHashCode()` |
-| G12 | Scope safety | Proven. Finding: reserved word as a name |
+| G12 | Scope safety | Partially holds: undeclared use, redeclaration and shadowing proven; a reserved word as a name throws `NullReferenceException` (parser, not modelled) |
 | G13 | Missing-value safety | Partially holds (writes through null; value-type defaults) |
 | G14 | Directive scoping | Partially holds: two findings |
 | G15 | Safe indexing | Partially holds: reads safe; null key, write, `substring` wrap throw |
 | G16 | No `NullReferenceException` | Partially holds: reads safe, write through null throws |
 | G17 | Exception whitelist | Proven-conditional as an exhaustive list. **Violated** as intended: the list contains raw .NET exceptions |
 | G18 | Safe conversions | Partially holds: `number('abc')`, `date('x')` throw `FormatException` |
-| G19 | Empty and missing aggregates | Proven. Finding: the literal `[]` is a compile-time raw exception |
+| G19 | Empty and missing aggregates | Partially holds: proven for empty and missing lists from data; the literal `[]` (`sum([])`) throws at compile time |
 
-Status values: **Proven** (a Lean theorem, no extra hypotheses beyond H1–H4), **Proven-conditional**
+Status values: **Proven** (a Lean theorem, no extra hypotheses beyond H1–H4 apart from minor
+provisos stated under "Holds when", such as "the earlier statements compile"), **Proven-conditional**
 (a Lean theorem with hypotheses, stated in plain words), **Partially holds** (proven for part of
 the guarantee, findings for the rest), **Violated** (a finding shows the guarantee is false in the
 real library).
@@ -114,7 +115,7 @@ These are stated, not proven. A guarantee that depends on them is only as good a
 ### G2 Immutability
 
 - **Guarantee:** under `Immutable`, or `DefaultImmutable` with no `$mutable on` anywhere in the
-  script text, the model is unchanged after execution.
+  script text, the model is unchanged after execution (successful run).
 - **Holds when:** for model object properties, always. For model lists, when the model conforms to
   its declared types (as C#'s static types ensure; see G10).
 - **Prevents:** a rule author changing the host's data.
@@ -192,7 +193,9 @@ These are stated, not proven. A guarantee that depends on them is only as good a
   1 MB thread stack. A stack overflow cannot be caught in .NET: the whole host process dies.
   Measured threshold on a 1 MB thread: Release passes 200 levels and fails 300; Debug passes 300 and
   fails 400. The Windows main thread has 1 MB; Linux typically 8 MB; thread-pool threads differ
-  (F1).
+  (F1). Manual observation (not a test): with a 1 000 MB stack, 100 000 levels parse, compile and
+  run, so the visitor and `Expression.Compile` are not the limit and a depth limit in front of the
+  parser would suffice.
 - **Prevents (if it held):** a script taking down the host with a few kilobytes of parentheses.
 - **Evidence:** `G7_depth` (model only). Tests: `ResourceTests.Guarantee_G7_ModerateNesting_Compiles`
   (10 and 100 levels), `ResourceTests.Guarantee_G7_ModerateNesting_RunsInChildProcess` (200),
@@ -234,7 +237,8 @@ These are stated, not proven. A guarantee that depends on them is only as good a
 - **Prevents:** run-time "impossible" states such as adding a string to a number after
   compilation succeeded.
 - **Status: Proven-conditional.** The model's compile-time type check mirrors C#'s compile-time
-  rejections, including the raw exception type C# throws (see G17).
+  rejections on the conformance corpus, including the raw exception type C# throws. Exceptions:
+  F23–F25, which the model does not reproduce exactly (see G17).
 - **Evidence:** `G10_typeSound`, `run_errors_runtime`, `G10_hypotheses_satisfiable` (the hypotheses
   can be met). C#: the conformance corpus (`ConformanceTests.Corpus_MatchesExpected`).
 
@@ -253,13 +257,15 @@ These are stated, not proven. A guarantee that depends on them is only as good a
 
 ### G12 Scope safety
 
-- **Guarantee:** using an undeclared variable, declaring a variable twice, or declaring one with
-  the name of a model property is a compile error.
+- **Guarantee:** using an undeclared variable, declaring a variable twice, declaring one with the
+  name of a model property, or using a reserved word as a name is a compile error
+  (`SimpraException`).
 - **Holds when:** the statements before it compile.
 - **Prevents:** a script silently reading the wrong value or shadowing model data.
-- **Status: Proven**, with one finding: a reserved word as a name (`let return = 1`) throws
-  `NullReferenceException` at compile time instead of a `SimpraException` (F24). The parser is not
-  modelled (H3). A `let` inside a branch is visible after the branch (program scope); after a
+- **Status: Partially holds.** Undeclared use, redeclaration and shadowing of model properties
+  are proven. A reserved word as a name (`let return = 1`) throws `NullReferenceException` at
+  compile time instead of a `SimpraException` (F24); this is in the parser, which is not modelled
+  (H3). A `let` inside a branch is visible after the branch (program scope); after a
   branch that did not run, the variable is missing.
 - **Evidence:** `G12_undeclared`, `G12_noRedeclare`, `G12_noRootShadow`. Tests:
   `ScopeTests.Guarantee_G12_ScopeErrorsAreSimpraExceptions`,
@@ -298,9 +304,10 @@ These are stated, not proven. A guarantee that depends on them is only as good a
 
 - **Guarantee:** list indexes, dictionary keys and `substring` arguments out of range never throw.
 - **Status: Partially holds.** Safe: list reads (G8), a missing dictionary key or a null
-  dictionary (missing value for reference-type values), and `substring` with out-of-range start or count (it clamps). Findings: a null
-  dictionary key throws `ArgumentNullException`; `substring('abc', 2, 2147483647)` throws
-  `ArgumentOutOfRangeException` (integer wrap); index writes out of range throw (F15). A missing
+  dictionary (missing value for reference-type values), and `substring` with out-of-range start or count (it clamps). A `substring` start or
+  count outside the 32-bit integer range gives `OverflowException` (documented; `G15_substringErrors`). Findings: a null
+  dictionary key throws `ArgumentNullException`; `substring('abc', 2, 2147483647)`, where start +
+  count wraps the 32-bit range, throws `ArgumentOutOfRangeException`; index writes out of range throw (F15). A missing
   key of a dictionary of a value type (`Dictionary<string, decimal>`) reads as a present 0 (F11).
 - **Evidence:** `G15_listIndexErrors`, `G15_listIndexOutOfRange`, `G15_dictRead`,
   `G15_dictRead_value`, `G15_dictNullKey`, `G15_substringErrors`,
@@ -384,7 +391,8 @@ the type check, but the model reports them as its own compile error, not the exa
 
 - **Guarantee:** `sum`, `length`, `any in` and `all in` on empty or missing lists have defined
   results.
-- **Status: Proven**, with one finding. `sum` of an empty list is 0, `sum` of a missing list is
+- **Status: Partially holds.** Proven for empty and missing lists that come from data or
+  variables: `sum` of an empty list is 0, `sum` of a missing list is
   missing (not 0), `length` of a missing list or string is 0, `any in` an empty or missing list is
   false and `all in` is true. Finding: the literal `[]` (`sum([])`) is a compile-time
   `InvalidOperationException` (F20).
@@ -420,7 +428,7 @@ exception into a `SimpraException` with the script position).
 
 | # | Guarantee | Scenario (script) | Observed (sync / async) | Expected safe behaviour | Severity | Suggested fix | Test | Lean reference |
 |---|---|---|---|---|---|---|---|---|
-| F1 | G7, G9 | `return ((((1))))` nested 1 000 or 100 000 deep (child process, 1 MB thread) | Same: process dies with `Stack overflow` in the ANTLR parser (`SimpraParser.exp`). Release passes 200 levels, fails 300 | `SimpraException` for nesting beyond a limit; the process survives | Crash | Limits: maximum nesting depth, checked on the token stream before parsing | `ResourceTests.Finding_G7_DeepNesting_CrashesProcess` | Outside the model; `G7_depth` bounds model recursion only |
+| F1 | G7, G9 | `return ((((1))))` nested 1 000 or 100 000 deep (child process, 1 MB thread) | Same: process dies with `Stack overflow` in the ANTLR parser (`SimpraParser.exp`). Release passes 200 levels, fails 300. Manually, with a 1 000 MB stack, 100 000 levels run to 1, so only the parser is the limit | `SimpraException` for nesting beyond a limit; the process survives | Crash | Limits: maximum nesting depth, checked on the token stream before parsing | `ResourceTests.Finding_G7_DeepNesting_CrashesProcess` | Outside the model; `G7_depth` bounds model recursion only |
 | F2 | G6 | `let a = 'xx'` then `a = a + a` k times; same with `let l = [1, 2]` and `l += l` | Same: length 2^(k+1) (2 048 at k = 10, 2 097 152 at k = 20). Around k = 30 the string limit gives `OutOfMemoryException` (not run) | `SimpraException` when a size limit is exceeded | Crash | Limits: maximum string and list length; Cost analysis | `ResourceTests.Finding_G6_StringDoubling_GrowsExponentially`, `ResourceTests.Finding_G6_ListDoubling_GrowsExponentially` | `G6_cex_exponential` |
 | F3 | G6 | `return length('x' * 1000000)` | Same: 1 000 000. `'x' * 2000000000` needs 4 GB | Size limit | Crash | Limits: maximum string length | `ResourceTests.Finding_G6_StringRepeat_BuildsLargeStringFromThreeTokens` | `G6_cex_repeat` |
 | F4 | G4, G5 | `'aaaa…a!' matches '^(a+)+$'` with 18 and 22 `a`s | Same: no timeout, result false; 22 characters take about 16× as long as 18 (exponential) | Match timeout reported as `SimpraException`, or a linear-time regex engine | Crash | Limits: regex timeout (or `RegexOptions.NonBacktracking`) | `ResourceTests.Finding_G4_RegexNoTimeout` | `G4_terminates` docstring (termination is not a time bound) |
@@ -437,7 +445,7 @@ exception into a `SimpraException` with the script position).
 | F15 | G8, G15, G17 | `let a = [10, 20]` then `a[5] = 1`, `a[0] = 1`, `a[-1] = 1`; `DefaultMutable` `Values[5] = 1`, `NullList[1] = 1` | Same: run, `ArgumentOutOfRangeException` | `SimpraException` or no-op | Undocumented exception | Wrap, or bounds-check the write | `ErrorWhitelistTests.Finding_G17_RunTimeRawExceptions` | `execAssign` (Eval.lean); `KnownUnlisted` |
 | F16 | G16, G17 | `DefaultMutable`: `NullChild.Name = 'x'` | Same: run, `NullReferenceException` | No-op or `SimpraException` | Undocumented exception | Wrap, or null-check the write target | `ErrorWhitelistTests.Finding_G17_RunTimeRawExceptions` | `G16_writeThroughNull`; `KnownUnlisted` |
 | F17 | G15, G17 | `D[NullStr]` (null key); `substring('abc', 2, 2147483647)` | Same: run, `ArgumentNullException`; `ArgumentOutOfRangeException` (integer wrap) | Missing value; clamp to `'bc'` | Undocumented exception | Wrap; null-check the key; clamp with 64-bit arithmetic | `ErrorWhitelistTests.Finding_G17_RunTimeRawExceptions` | `G15_dictNullKey`, `G15_substringErrors`; `KnownUnlisted` |
-| F18 | G9, G17 | `round(1, 100)`, `round(1.5, -1)`; `'a' * -1`; `date('9999-01-01') + date('9999-01-01')`; `let a = [1]; return length(a / a)` | Same: run, `ArgumentOutOfRangeException` (first three), `InvalidOperationException` (list division; no error when the branch never runs) | `SimpraException`, a documented overflow, or `''` for a negative repeat; list division rejected at compile time | Undocumented exception | Wrap; reject list `/` at compile time | `ErrorWhitelistTests.Finding_G17_RunTimeRawExceptions`, `ErrorWhitelistTests.Guarantee_G17_ListDivisionInUnreachedBranch_DoesNotThrow` | `callFn`, `binOp` (Eval.lean), `checkTicks` (Prims.lean); `KnownUnlisted` |
+| F18 | G9, G17 | `round(1, 100)`, `round(1.5, 100)`, `round(1.5, -1)`; `'a' * -1`; `date('9999-01-01') + date('9999-01-01')`, `date('0001-01-01') - date('9999-01-01')`; `let a = [1]; return length(a / a)` | Same: run, `ArgumentOutOfRangeException` (first three), `InvalidOperationException` (list division; no error when the branch never runs) | `SimpraException`, a documented overflow, or `''` for a negative repeat; list division rejected at compile time | Undocumented exception | Wrap; reject list `/` at compile time | `ErrorWhitelistTests.Finding_G17_RunTimeRawExceptions`, `ErrorWhitelistTests.Guarantee_G17_ListDivisionInUnreachedBranch_DoesNotThrow` | `callFn`, `binOp` (Eval.lean), `checkTicks` (Prims.lean); `KnownUnlisted` |
 | F19 | G18, G17 | `number('abc')`, `date('x')` | Same: run, `FormatException` | Missing value or `SimpraException` | Undocumented exception | Wrap (or `TryParse` returning missing) | `ErrorWhitelistTests.Finding_G18_ConversionFailure_ThrowsFormatException` | `G18_number`, `G18_date`; `KnownUnlisted` |
 | F20 | G19, G17 | `sum([])`, `[] any in [1]`, `[] all in [1]` (literal `[]`) | Same: compile, `InvalidOperationException` | `[]` is an empty list, or `SimpraException` | Undocumented exception | Type the empty literal from context, or Wrap | `ErrorWhitelistTests.Finding_G19_EmptyListLiteral_ThrowsInvalidOperationException` | `G19_sum` docstring; `.list []` rejected in Static.lean |
 | F21 | G17 | `'abc' matches '['` | Same: run, `RegexParseException` | `SimpraException` or false | Undocumented exception | Wrap; validate literal patterns at compile time | `ErrorWhitelistTests.Finding_G17_InvalidRegex_ThrowsRegexParseException` | `Host.fnConforms` (regex errors); `KnownUnlisted` |

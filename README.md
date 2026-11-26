@@ -25,7 +25,7 @@ Or in your `.csproj` (see the NuGet badge above for the latest version):
 - **Mutability Control**: Toggle between immutable and mutable execution.
 - **String & List Operations**: Manipulate and aggregate data easily.
 - **Custom Functions**: Extend with user-defined or async functions.
-- **Safe Evaluation**: No loops, recursion, or external resource access. See [formal/GUARANTEES.md](formal/GUARANTEES.md) for what is proven and the known findings (including a process crash on deeply nested input).
+- **Safe Evaluation**: No loops, recursion, or external resource access. See [formal/GUARANTEES.md](formal/GUARANTEES.md) for what is proven and the known findings (including a process crash on deeply nested input and reflection reads through model-type methods such as `GetType()`).
 
 ## Language Specifics
 
