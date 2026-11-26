@@ -1,3 +1,4 @@
+import Simpra.Error
 /-!
 Exact rational numbers standing in for .NET `decimal`.
 Invariant (maintained by every smart constructor, `Dec.ofFrac` in particular):
@@ -5,12 +6,6 @@ Invariant (maintained by every smart constructor, `Dec.ofFrac` in particular):
 `Dec.ofFrac`/`Dec.ofInt`/`Dec.ofNat` so that structural equality is rational equality.
 -/
 namespace Simpra
-
-/-- Runtime errors raised by arithmetic. -/
-inductive Err where
-  | overflow
-  | divByZero
-  deriving DecidableEq, Repr
 
 structure Dec where
   num : Int
