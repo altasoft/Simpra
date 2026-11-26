@@ -5,8 +5,19 @@ import Simpra.Theorems.Core
 
 These are bounds **of the model**. The C# parser and visitor are recursive too, and a very
 deeply nested source can overflow their stack before anything is evaluated; that is not
-covered here and is tested on the C# side. Host functions and regular expressions count as one
-step each: their own running time is not bounded (assumptions H1/H2).
+covered here and is tested on the C# side.
+
+**A step is one evaluator frame, not a unit of time.** G5 bounds the number of frames. It does
+not bound running time or memory:
+* a host function or a regex match is one step, and its own running time is unbounded (H1/H2);
+* a built-in operator is one step whose work is proportional to the size of its operands and
+  result: `'x' * k` builds a string of up to 2^31-1 characters in one step (`G6_cex_repeat`),
+  `a + a` copies its operands, and list `+`, `-`, `*`, `in`, `any in`/`all in` and `+=` are
+  linear (or worse) in the lists involved.
+
+Combined with G6, time and memory can be exponential in `p.size` with a linear number of steps,
+even without chained comparisons or host calls: `G6_cex_exponential` runs `O(n)` steps but
+builds a string of length `2^(n+1)`.
 -/
 namespace Simpra
 
@@ -175,8 +186,14 @@ end
 /-- **G5 (steps).** The number of evaluator frames of a run (`runSteps`: one per `evalExpr`
 call and per `execStmt` call) is at most `p.cost`. `p.cost` is the program size with the left
 operand of every chained comparison counted twice, because the evaluator, like C# (which reuses
-the node), evaluates it twice. A host call or a regex match counts as one step; its own running
-time is not bounded (H1/H2).
+the node), evaluates it twice.
+
+A step is one evaluator frame, **not bounded time**: a host call or regex match is one step of
+unbounded running time (H1/H2), and a built-in operator is one step whose time is proportional to
+its operands (string concatenation and repetition, list operations). So `runSteps ≤ p.cost` is
+not a time bound: time and memory can be exponential in `p.size` even without chained
+comparisons or host calls (`G6_cex_exponential`: `O(n)` steps, a result of length `2^(n+1)`;
+`G6_cex_repeat`: 3 steps, a result of length up to 2^31-1).
 
 `p.cost` can be exponential in `p.size`: `G5_cex_chained` (Counterexamples.lean) refutes the
 brief's bound `runSteps ≤ p.size`. Every effect inside the duplicated operand (property reads,
@@ -537,7 +554,7 @@ amplifiers are:
   `a += a` and `l += l` on lists;
 * string repetition `'x' * k`, which is linear in `k`, not in the source (`G6_cex_repeat`);
 * inputs of unbounded size: model strings and lists, and host-function results. -/
-theorem G6_linear_noSelfConcat (h : Host) (S : Schema) (o : Opts) (heap : Heap) (e : Expr)
+theorem G6_linear_concatFragment (h : Host) (S : Schema) (o : Opts) (heap : Heap) (e : Expr)
     (hc : e.concatOnly = true) : resultSize (run h S o heap (.expr e)) ≤ e.litLen := by
   unfold run
   cases htc : typecheck h S o (.expr e) with
