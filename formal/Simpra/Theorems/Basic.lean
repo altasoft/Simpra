@@ -247,6 +247,8 @@ structure Inv (c : Ctx) (lt : LT) (st : State) : Prop where
   next0 : c.next0 ≤ st.heap.next
   frozen : ∀ r, r < c.next0 → st.heap.lists r = c.lists0 r
   env : ∀ x t, c.tys.lookup x = some t → ∃ v, st.env.lookup x = some v ∧ VT c.kind lt t v
+  /-- Only script lists (allocated during the run, `≥ next0`) are ever written in place (G2). -/
+  wl : ∀ r, Effect.writeList r ∈ st.trace → c.next0 ≤ r
 
 theorem PV.toCV {kind lt hp t v} (h : PV kind lt hp t v) : CV kind lt hp t v := by
   cases t <;> rcases v with _ | _ | _ | _ | (_ | r) | (_ | o) <;> simp_all [PV, CV]
@@ -276,14 +278,20 @@ theorem PV.after {kind} {lt lt' : LT} {hp hp' : Heap} {t v} (hpv : PV kind lt hp
 
 /-! #### State operations preserve the invariant -/
 
-theorem Inv.emit {c lt st} (h : Inv c lt st) (e : Effect) : Inv c lt (st.emit e) :=
-  ⟨h.1, h.2, h.3, h.4, h.5, h.6, h.7, h.8, h.9⟩
+theorem Inv.emit {c lt st} (h : Inv c lt st) (e : Effect) (he : ∀ r, e ≠ .writeList r := by simp) :
+    Inv c lt (st.emit e) := by
+  refine ⟨h.1, h.2, h.3, h.4, h.5, h.6, h.7, h.8, h.9, ?_⟩
+  intro r hr
+  simp only [State.emit, List.mem_append, List.mem_singleton] at hr
+  rcases hr with hr | hr
+  · exact h.wl r hr
+  · exact absurd hr.symm (he r)
 
 theorem Inv.withOpts {c lt st} (h : Inv c lt st) (o : ActiveOpts) : Inv c lt { st with opts := o } :=
-  ⟨h.1, h.2, h.3, h.4, h.5, h.6, h.7, h.8, h.9⟩
+  ⟨h.1, h.2, h.3, h.4, h.5, h.6, h.7, h.8, h.9, h.10⟩
 
 theorem Inv.setMutable {c lt st} (h : Inv c lt st) (m : Bool) : Inv c lt (st.setMutable m) :=
-  ⟨h.1, h.2, h.3, h.4, h.5, h.6, h.7, h.8, h.9⟩
+  ⟨h.1, h.2, h.3, h.4, h.5, h.6, h.7, h.8, h.9, h.10⟩
 
 theorem LtExt.set {c lt st} (h : Inv c lt st) (u : Ty) : LtExt lt (lt.set st.heap.next u) := by
   intro r w hr
@@ -333,6 +341,7 @@ theorem Inv.allocModel {c lt st} (h : Inv c lt st) (l : List Value) : Inv c lt (
     rw [State.alloc_lists, if_neg (by romega)]
     exact h.frozen r hr
   · intro x t hx; simpa using h.env x t hx
+  · exact h.wl
 
 /-- Allocation of a script list of element type `u` extends the store typing. -/
 theorem Inv.allocScript {c lt st} (h : Inv c lt st) (u : Ty) (l : List Value)
@@ -374,6 +383,7 @@ theorem Inv.allocScript {c lt st} (h : Inv c lt st) (u : Ty) (l : List Value)
   · intro x t hx
     obtain ⟨v, hv, hvt⟩ := h.env x t hx
     exact ⟨v, by simpa using hv, hvt.mono hext⟩
+  · exact h.wl
 
 theorem Inv.writeList {c lt st r u l} (h : Inv c lt st) (hr : lt r = some u)
     (hl : ∀ x ∈ l, VT c.kind lt u x) : Inv c lt (st.writeList r l) := by
@@ -404,6 +414,11 @@ theorem Inv.writeList {c lt st r u l} (h : Inv c lt st) (hr : lt r = some u)
     rw [hlists, if_neg (by romega)]
     exact h.frozen r' hr'
   · exact h.env
+  · intro r' hr'
+    simp only [State.writeList, State.emit, List.mem_append, List.mem_singleton] at hr'
+    rcases hr' with hr' | hr'
+    · exact h.wl r' hr'
+    · cases hr'; exact hr0.1
 
 theorem Inv.setProp {c lt st o cl p t v} (h : Inv c lt st) (hk : c.kind o = some (.obj cl))
     (hp : c.S.props cl p = some t) (hv : PV c.kind lt st.heap t v) :
@@ -439,6 +454,7 @@ theorem Inv.setProp {c lt st o cl p t v} (h : Inv c lt st) (hk : c.kind o = some
   · exact h.next0
   · exact h.frozen
   · exact h.env
+  · exact h.wl
 
 theorem lookup_cons_filter {β} (x y : String) (v : β) (l : List (String × β)) :
     ((x, v) :: l.filter (fun p => p.1 != x)).lookup y = if y = x then some v else l.lookup y := by
@@ -479,6 +495,7 @@ theorem Inv.bind {c lt st x t v} (h : Inv c lt st) (hx : c.tys.lookup x = some t
     by_cases he : y = x
     · subst he; rw [hx] at hy; cases hy; exact ⟨v, by simp, hv⟩
     · rw [if_neg he]; exact h.env y u hy
+  · exact h.wl
 
 @[simp] theorem State.bind_opts (st : State) (x v) : (st.bind x v).opts = st.opts := rfl
 @[simp] theorem State.writeList_opts (st : State) (r l) : (st.writeList r l).opts = st.opts := rfl

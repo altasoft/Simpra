@@ -94,6 +94,7 @@ theorem Inv.init {h : Host} {S : Schema} {heap : Heap} {kind : ObjId → Option 
   · intro r _; rfl
   · intro x t hx
     exact ⟨t.missing, lookup_map_missing vars x t hx, VT.missing _ _ t⟩
+  · intro r hr; cases hr
 
 /-- **G10 (type soundness).** If `typecheck` accepts the program, the heap conforms to the
 schema (through the object kinds `kind`), the host conforms to its signatures relative to the
