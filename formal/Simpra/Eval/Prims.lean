@@ -102,7 +102,7 @@ def sameCtor : Value → Value → Bool
 missing parent object's property, an unassigned `let` variable, and an out-of-range read on an
 empty list all yield it. Under `run` these reads are typed (`staticNullRead`), and a
 non-nullable .NET value type reads as its present default (`Ty.nullRead`; confirmed by C#, Task 7:
-`Finding_G16_NullParentValueTypeMember_IsPresentDefault`, Task 7b spike). -/
+`Guarantee_G16_NullParentValueTypeMember_IsDefault`, Task 7b spike). -/
 def isUntyped : Value → Bool
   | .obj none => true
   | _ => false

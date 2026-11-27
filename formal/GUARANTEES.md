@@ -296,9 +296,9 @@ These are stated, not proven. A guarantee that depends on them is only as good a
 
 - **Guarantee:** missing values (`null` in the model) propagate through `has value`, arithmetic,
   comparisons and built-ins without a `NullReferenceException`.
-- **Status: Partially holds.** All reads are safe (G16, G19, G10). Two findings: a write through a
-  null object throws `NullReferenceException` (F16), and a non-nullable .NET value type reads as a
-  present 0/false/`DateTime.MinValue` instead of missing (F11, F12).
+- **Status: Partially holds.** All reads are safe (G16, G19, G10). One finding: a write through a
+  null object throws `NullReferenceException` (F16). By design, a non-nullable .NET value type
+  reads as a present 0/false/`DateTime.MinValue`, not missing (F11, F12: intended, see G16).
 - **Evidence:** `G16_memberOfNull`, `G19_lengthMissing`, `G18_numberMissing`. Tests:
   `ScopeTests.Guarantee_G13_MissingValues`, `ErrorWhitelistTests.Guarantee_G16_NullChildAndString`,
   `ErrorWhitelistTests.Guarantee_G16_NullString_LengthIsZero`.
@@ -327,14 +327,14 @@ These are stated, not proven. A guarantee that depends on them is only as good a
   dictionary (missing value for reference-type values), and `substring` with out-of-range start or count (it clamps). A `substring` start or
   count outside the 32-bit integer range gives `OverflowException` (documented; `G15_substringErrors`). Findings: a null
   dictionary key throws `ArgumentNullException`; `substring('abc', 2, 2147483647)`, where start +
-  count wraps the 32-bit range, throws `ArgumentOutOfRangeException` (both F17); index writes out of range throw (F15). A missing
-  key of a dictionary of a value type (`Dictionary<string, decimal>`) reads as a present 0 (F11).
+  count wraps the 32-bit range, throws `ArgumentOutOfRangeException` (both F17); index writes out of range throw (F15). By design, a missing
+  key of a dictionary of a value type (`Dictionary<string, decimal>`) reads as a present 0 (F11, intended).
 - **Evidence:** `G15_listIndexErrors`, `G15_listIndexOutOfRange`, `G15_dictRead`,
   `G15_dictRead_value`, `G15_dictNullKey`, `G15_substringErrors`,
   `G15_corpus_valueDictMissingKey_present`. Tests: `ErrorWhitelistTests.Guarantee_G15_ListIndexReads`,
   `ErrorWhitelistTests.Guarantee_G15_DictionaryMissingKey`, `ErrorWhitelistTests.Guarantee_G15_IndexIntoNullList`,
   `ErrorWhitelistTests.Guarantee_G15_SubstringClamps`,
-  `ErrorWhitelistTests.Finding_G15_MissingKeyOfValueTypeDictionary_IsPresentDefault`,
+  `ErrorWhitelistTests.Guarantee_G15_MissingKeyOfValueTypeDictionary_IsDefault`,
   `ErrorWhitelistTests.Finding_G17_RunTimeRawExceptions`.
 
 ### G16 No `NullReferenceException` from script code
@@ -342,18 +342,18 @@ These are stated, not proven. A guarantee that depends on them is only as good a
 - **Guarantee:** null sub-objects, null strings and lists, and null list elements become missing
   values.
 - **Status: Partially holds.** Reading through a null object never throws (proven, no
-  hypotheses). Findings: writing through a null object (`NullChild.Name = 'x'` under
-  `DefaultMutable`) throws `NullReferenceException` (F16); a non-nullable value-type member read
-  through a null parent is a present default, not missing (F12).
+  hypotheses). Finding: writing through a null object (`NullChild.Name = 'x'` under
+  `DefaultMutable`) throws `NullReferenceException` (F16). By design, a non-nullable value-type
+  member read through a null parent is a present default, not missing (F12, intended).
 - **Evidence:** `G16_memberOfNull`, `G16_memberOfNull_hasValue`, `G16_writeThroughNull`,
   `G16_corpus_nullParentValueMember_present`. Tests: `ErrorWhitelistTests.Guarantee_G16_NullChildAndString`,
   `ErrorWhitelistTests.Guarantee_G16_NullString_LengthIsZero`,
   `ErrorWhitelistTests.Guarantee_G16_NullListElement_HasNoValue`,
   `ErrorWhitelistTests.Guarantee_G16_AppendToNullList`,
-  `ErrorWhitelistTests.Finding_G16_NullParentValueTypeMember_IsPresentDefault`,
+  `ErrorWhitelistTests.Guarantee_G16_NullParentValueTypeMember_IsDefault`,
   `ErrorWhitelistTests.Finding_G17_RunTimeRawExceptions`.
 
-**The value-type default (F11, F12) is a decision for the library owner.** C# reads a missing
+**The value-type default (F11, F12) is intended** (library owner's decision, 2026-11-27). C# reads a missing
 `decimal`, `int`, `bool` or `DateTime` as `default(T)`: 0, false or `DateTime.MinValue`, and
 `has value` is true. For example, with `Transfer` null, `Transfer.Amount has value` is true and
 `Transfer.Amount` is 0. Nullable members (`decimal?`, `string`) are missing as expected. Nothing
@@ -364,8 +364,8 @@ cannot see that the amount is missing. For a nullable member the same guard work
 arithmetic do not differ between the two: they read any missing number as 0 (`Nint1 < 5` is true
 for a missing `Nint1`), so the unguarded `when Transfer.Amount < 1000 then 'approve'` approves a
 missing amount for nullable and non-nullable members alike. The model reproduces the C#
-behaviour exactly. The tests stay `Finding_*` until the owner decides whether it is intended
-(then they become `Guarantee_*` and the spec changes) or a bug (then reads become missing).
+behaviour exactly, and the tests are `Guarantee_*` tests that pin it. A host that needs scripts to
+tell a missing value from 0 should declare the member nullable (`decimal?`).
 
 ### G17 Exception whitelist
 
@@ -462,8 +462,8 @@ exception into a `SimpraException` with the script position).
 | F8 | G1 | Model has `public Type T => typeof(string)`; `return T.Assembly.Location` | Same: the CoreLib file path | Reflection-typed members are not readable, or the exposure is documented | Model write (capability) | Manifest: reject `System.Type`/`System.Reflection` members at compile time | `CapabilityTests.Finding_G1_TypePropertyExposesReflection` | H1 exposure; `G1_capability` |
 | F9 | G14 | Outer `$case_sensitive off` calls host `NestedRun()`, which runs a case-sensitive script; then `'a' is 'A'` | Same: the outer comparison becomes case-sensitive (false) after the nested run | A nested run does not change the outer run's directives | Wrong result | Save and restore the `AsyncLocal` case-sensitivity state around each run | `DeterminismTests.Finding_G14_NestedRunResetsOuterCaseSensitivity` | Outside the model (`G14_directiveScope` docstring) |
 | F10 | G2 | `Values[1] = 9`, `Values += 4`, `Values -= 1` on a model list, under any mutability option | Same: accepted, applied to a copy and lost | `SimpraException` under `Immutable`/`DefaultImmutable`; under `DefaultMutable` applied or rejected, never silently dropped | Wrong result | Immutable views; reject writes to model lists at compile time | `ImmutabilityTests.Finding_G2_ModelListWriteSilentlyDropped` | `G2_finding_modelListIndexWriteDropped`, `G2_finding_modelListAppendDropped` |
-| F11 | G15, G13 | `DN['zz']`, `NullDN['zz']` (`Dictionary<string, decimal>`, missing key or null dictionary) | Same: present 0, `has value` true. For `Dictionary<string, string>`: missing | A missing key reads as missing. **Owner's decision**, see G16 | Wrong result | Read `T?` for value types; or document the default | `ErrorWhitelistTests.Finding_G15_MissingKeyOfValueTypeDictionary_IsPresentDefault` | `G15_dictRead`, `G15_dictRead_value`, `G15_corpus_valueDictMissingKey_present` |
-| F12 | G16, G13 | `Transfer` null; `Transfer.Amount has value` (`decimal`); `Transfer.Customer.Id has value` | Same: true, value 0. Nullable members: missing. (A spike also showed `bool` reads false and `DateTime` reads `MinValue`) | A member read through a null object is missing. **Owner's decision**, see G16 | Wrong result | As F11 | `ErrorWhitelistTests.Finding_G16_NullParentValueTypeMember_IsPresentDefault` | `G16_memberOfNull`, `G16_memberOfNull_hasValue`, `G16_corpus_nullParentValueMember_present` |
+| F11 | G15, G13 | `DN['zz']`, `NullDN['zz']` (`Dictionary<string, decimal>`, missing key or null dictionary) | Same: present 0, `has value` true. For `Dictionary<string, string>`: missing | **Not a bug: intended** (owner, 2026-11-27), see G16 | None | Documented in G16 | `ErrorWhitelistTests.Guarantee_G15_MissingKeyOfValueTypeDictionary_IsDefault` | `G15_dictRead`, `G15_dictRead_value`, `G15_corpus_valueDictMissingKey_present` |
+| F12 | G16, G13 | `Transfer` null; `Transfer.Amount has value` (`decimal`); `Transfer.Customer.Id has value` | Same: true, value 0. Nullable members: missing. (A spike also showed `bool` reads false and `DateTime` reads `MinValue`) | **Not a bug: intended** (owner, 2026-11-27), see G16 | None | Documented in G16 | `ErrorWhitelistTests.Guarantee_G16_NullParentValueTypeMember_IsDefault` | `G16_memberOfNull`, `G16_memberOfNull_hasValue`, `G16_corpus_nullParentValueMember_present` |
 | F13 | G11 | `return GetHashCode()` | Same: the model object's hash code; equal data gives different results | The result depends only on the model's data | Wrong result | Manifest (as F7) | `CapabilityTests.Finding_G11_GetHashCodeDependsOnObjectIdentity` | `G11_deterministic` assumes a deterministic host (H1) |
 | F14 | G17, H4 | Empty `if`/`else`/`else if` block, e.g. `if true then else end return 1` | **Sync: returns 1. Async: compile, `ArgumentOutOfRangeException`** (`Async/Expressions/Optimizer.cs:100`) | Both paths return 1 | Wrong result | Fix the optimizer's empty-block case | `ErrorWhitelistTests.Finding_G17_EmptyBlock_AsyncOnlyArgumentOutOfRange` | Outside the model (H4); corpus `if_empty_blocks.simpra` |
 | F15 | G8, G15, G17 | `let a = [10, 20]` then `a[5] = 1`, `a[0] = 1`, `a[-1] = 1`; `DefaultMutable` `Values[5] = 1`, `NullList[1] = 1` | Same: run, `ArgumentOutOfRangeException` | `SimpraException` or no-op | Undocumented exception | Wrap, or bounds-check the write | `ErrorWhitelistTests.Finding_G17_RunTimeRawExceptions` | `execAssign` (Eval.lean); `KnownUnlisted` |

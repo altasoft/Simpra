@@ -397,7 +397,7 @@ theorem G2_finding_modelListAppendDropped :
 /-- **G16 (value-type default, matches C#).** On the corpus heap `Transfer.Customer` is null.
 `Customer2.Id` is a non-nullable `int`, so `Transfer.Customer.Id` reads as a present
 `default(int)` = 0 and `has value` is true, as in C#
-(`ErrorWhitelistTests.Finding_G16_NullParentValueTypeMember_IsPresentDefault`). It replaces
+(`ErrorWhitelistTests.Guarantee_G16_NullParentValueTypeMember_IsDefault`). It replaces
 Task 7's `G16_model_nullParentValueMember_missing`, which recorded the model's old (wrong) side
 of this disagreement. -/
 theorem G16_corpus_nullParentValueMember_present :
@@ -411,7 +411,7 @@ theorem G16_corpus_nullParentValueMember_present :
 
 /-- **G15 (value-type dictionary default, matches C#).** On the corpus heap `Rates` is a
 `Dictionary<string, decimal>`; the missing key `'zz'` reads as a present 0 (`has value` true), as
-in C# (`ErrorWhitelistTests.Finding_G15_MissingKeyOfValueTypeDictionary_IsPresentDefault`). -/
+in C# (`ErrorWhitelistTests.Guarantee_G15_MissingKeyOfValueTypeDictionary_IsDefault`). -/
 theorem G15_corpus_valueDictMissingKey_present :
     retOf (Conformance.go (.expr (.hasValue (.index (.var "Rates") (.str "zz"))))) =
       some (some (.bool (some true))) ∧

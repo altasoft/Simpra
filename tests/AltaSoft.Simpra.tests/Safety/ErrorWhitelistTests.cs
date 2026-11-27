@@ -161,15 +161,14 @@ namespace AltaSoft.Simpra.Tests.Safety
         }
 
         [Theory]
-        [Trait("Category", "SafetyFinding")]
+        [Trait("Category", "SafetyGuarantee")]
         [InlineData(false)]
         [InlineData(true)]
-        public void Finding_G16_NullParentValueTypeMember_IsPresentDefault(bool async)
+        public void Guarantee_G16_NullParentValueTypeMember_IsDefault(bool async)
         {
-            // SAFE BEHAVIOUR: a member read through a null object is the missing value, so `Transfer.Amount has value`
-            // is false (as for a string or nullable member). Observed: no exception, but a non-nullable value-type
-            // member reads as a present default(T) (0): `has value` is true. The Lean model agrees (Task 7b):
-            // G16_memberOfNull, G16_memberOfNull_hasValue (Theorems/Core.lean), G16_corpus_nullParentValueMember_present.
+            // Intended (owner decision, 2026-11-27): a non-nullable value-type member read through a null object is
+            // default(T) (0, false, DateTime.MinValue) and `has value` is true; nullable and reference members are missing.
+            // Lean: G16_memberOfNull, G16_memberOfNull_hasValue (Theorems/Core.lean), G16_corpus_nullParentValueMember_present.
             var model = TestModelFactory.GetTestModel();
             model.Transfer = null;
 
@@ -182,15 +181,14 @@ namespace AltaSoft.Simpra.Tests.Safety
         }
 
         [Theory]
-        [Trait("Category", "SafetyFinding")]
+        [Trait("Category", "SafetyGuarantee")]
         [InlineData(false)]
         [InlineData(true)]
-        public void Finding_G15_MissingKeyOfValueTypeDictionary_IsPresentDefault(bool async)
+        public void Guarantee_G15_MissingKeyOfValueTypeDictionary_IsDefault(bool async)
         {
-            // SAFE BEHAVIOUR: a missing key (or a null dictionary) reads as the missing value, so `has value` is false.
-            // Observed: no exception, but for Dictionary<string, decimal> the read is a present default (0): `has value`
-            // is true. The Lean model agrees (Task 7b): G15_dictRead_value (Theorems/Core.lean),
-            // G15_corpus_valueDictMissingKey_present, corpus value_dict_missing_key.
+            // Intended (same rule as G16, owner decision 2026-11-27): a missing key or a null dictionary of a value type
+            // reads as default(T) (0) and `has value` is true; for a reference-type value it is missing.
+            // Lean: G15_dictRead_value (Theorems/Core.lean), G15_corpus_valueDictMissingKey_present, corpus value_dict_missing_key.
             var model = new SafetyModel();
 
             Assert.True(SafetyRunner.Run<bool, SafetyModel>(model, "return DN['zz'] has value", async));

@@ -293,7 +293,7 @@ theorem G15_listIndexOutOfRange (rf : Option Ref) (ix : Option Dec) (miss : Valu
   rfl
 
 /-- **G15 (dictionary read).** Restated in Task 7b to match C#
-(`ErrorWhitelistTests.Finding_G15_MissingKeyOfValueTypeDictionary_IsPresentDefault`). A
+(`ErrorWhitelistTests.Guarantee_G15_MissingKeyOfValueTypeDictionary_IsDefault`). A
 dictionary read with a present key never fails: a missing key reads as `miss`, and a null
 dictionary reads as `miss`. `miss` is the value of a read with no underlying value
 (`staticNullRead`); under the static typing in the state, for `e : dict v vt` it is
@@ -314,7 +314,7 @@ theorem G15_dictRead (h : Host) (o : ObjId) (k : String) (miss : Value) (st : St
   · simp [staticNullRead, staticTy, hty]
 
 /-- **G15 (dictionary read, value).** Restated in Task 7b to match C#
-(`ErrorWhitelistTests.Finding_G15_MissingKeyOfValueTypeDictionary_IsPresentDefault`). Under the
+(`ErrorWhitelistTests.Guarantee_G15_MissingKeyOfValueTypeDictionary_IsDefault`). Under the
 static typing in the state, a read `e[i]` of a dictionary `e : dict v vt` that finds no value
 (a null dictionary, or a present string key that is not in it) evaluates to `v.nullRead vt`:
 the **present** `default(V)` (0, false, `DateTime.MinValue`) when `V` is a non-nullable .NET
@@ -364,7 +364,7 @@ theorem G15_substringErrors (s : String) (i n : Dec) (e : Err)
 /-! ## G16: no null references -/
 
 /-- **G16 (member read through null).** Restated in Task 7b to match C#
-(`ErrorWhitelistTests.Finding_G16_NullParentValueTypeMember_IsPresentDefault`). If the object
+(`ErrorWhitelistTests.Guarantee_G16_NullParentValueTypeMember_IsDefault`). If the object
 expression evaluates to a null object, the member read `e.p` never fails. Under the static
 typing in the state (`e : obj c`, `c.p : t`) it evaluates to `t.nullRead (valueType c p)`: the
 **present** `default(T)` (0, false, `DateTime.MinValue`) when the property's .NET type is a
