@@ -26,6 +26,11 @@ inductive Err where
   /-- A **run-time** C# exception type outside the whitelist; any reachable occurrence is a
   G17 finding. -/
   | unlisted (exn : String)
+  /-- A **run-time** `SimpraException` raised by a built-in operator or function (an invalid
+  `round` precision, a list index write outside the list, a write through a missing object,
+  list division, an invalid regex pattern). Whitelisted (G17). Before the F15–F21 fixes these were
+  raw .NET exceptions (`unlisted`). -/
+  | script (msg : String)
   deriving DecidableEq, BEq, Repr
 
 end Simpra

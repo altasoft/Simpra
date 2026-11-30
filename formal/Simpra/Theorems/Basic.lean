@@ -30,14 +30,13 @@ run time):
 * `RegexParseException`: `matches` with an invalid pattern (host regex, `Host.fnConforms`);
 * `NullReferenceException`: member write through a null object (`NullChild.Name = 'x'`). -/
 def KnownUnlisted : List String :=
-  ["InvalidOperationException", "ArgumentOutOfRangeException", "FormatException",
-   "ArgumentNullException", "RegexParseException", "NullReferenceException"]
+  []
 
 /-- The errors a program that passed the compile-time phase can raise when it runs: overflow,
 division by zero, a host function's own exception, a regex timeout, or one of the
 `KnownUnlisted` run-time exceptions. Never `compile`, `reject` or `badConversion`. -/
 def Err.runtime : Err → Prop
-  | .overflow | .divByZero | .hostThrew _ | .regexTimeout => True
+  | .overflow | .divByZero | .hostThrew _ | .regexTimeout | .script _ => True
   | .unlisted e => e ∈ KnownUnlisted
   | _ => False
 
@@ -91,6 +90,29 @@ theorem bind_ok {α β} {m : Except Err α} {f : α → Except Err β} {b : β}
   cases m with
   | error e => cases h
   | ok a => exact ⟨a, rfl, h⟩
+
+/-- A block that passes `typecheck` passed `tcBlock` from the initial compile-time state, and
+`typecheck` returned that state's variables. (`typecheck` also rejects a nested `$mutable on`
+first, finding F6; this lemma skips over that check.) -/
+theorem typecheck_block_ok {h : Host} {S : Schema} {o : Opts} {ss : List Stmt}
+    {vars : List (String × Ty)} (htc : typecheck h S o (.block ss) = .ok vars) :
+    ∃ b ts, tcBlock h S ss ⟨(ActiveOpts.ofOpts o).isMutable, (ActiveOpts.ofOpts o).canEnableMutable, []⟩
+      = .ok (b, ts) ∧ vars = ts.vars := by
+  simp only [typecheck] at htc
+  split at htc
+  · cases htc
+  · revert htc
+    cases hb : tcBlock h S ss _ with
+    | error e => intro htc; cases htc
+    | ok r =>
+      obtain ⟨b, ts⟩ := r
+      intro htc
+      -- the F10 post-check: either it throws, or `typecheck` returns the block's variables
+      simp only [bind, Except.bind, pure, Except.pure] at htc
+      split at htc
+      · cases htc
+      · cases htc
+        exact ⟨b, ts, rfl, rfl⟩
 
 theorem bind_err {α β} {m : Except Err α} {f : α → Except Err β} {e : Err}
     (h : (m >>= f) = .error e) : m = .error e ∨ ∃ a, m = .ok a ∧ f a = .error e := by

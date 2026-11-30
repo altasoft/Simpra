@@ -111,6 +111,7 @@ def errName : Err → String
   | .compile _ => "compile"
   | .reject _ => "reject"
   | .unlisted _ => "unlisted"
+  | .script _ => "script"
 
 /-- The model's result, classified. A list, date or object result is not in the corpus (C#
 `Execute<object, _>` cannot return a list), so it yields `none`. -/
@@ -135,6 +136,7 @@ def Expect.matches : Expect → Option Expect → Bool
   | .missing a, some (.missing b) => a == b
   | .noValue, some .noValue => true
   | .err (.compile _), some (.err (.compile _)) => true
+  | .err (.script _), some (.err (.script _)) => true
   | .err a, some (.err b) => a == b
   | _, _ => false
 
@@ -190,8 +192,9 @@ def corpus : List Entry := [
       (.cmp .le (n 2) (n 2))) (.unary .not (.cmp .ge (n 3) (n 4)))) (.or (.bool false) (.bool true))),
     .bool true⟩,
   ⟨"chained_and", .expr (.chained (mem (v "Transfer") "Amount") .gt (n 50) .and .lt (n 150)), .bool true⟩,
-  -- the `or` connective still combines with AND: 100 > 100 is false
-  ⟨"chained_or", .expr (.chained (mem (v "Transfer") "Amount") .gt (n 100) .or .lt (n 1000)), .bool false⟩,
+  -- `or` is a disjunction (finding F27, fixed; it used to combine with AND and give false):
+  -- 100 > 100 is false, 100 < 1000 is true
+  ⟨"chained_or", .expr (.chained (mem (v "Transfer") "Amount") .gt (n 100) .or .lt (n 1000)), .bool true⟩,
   ⟨"is_is_not", .expr (.and (bin .is (.str "abc") (.str "abc")) (bin .isNot (.str "abc") (.str "ABC"))),
     .bool true⟩,
   ⟨"case_insensitive_directive", .block [.directive .caseSensitive false,
@@ -267,17 +270,17 @@ def corpus : List Entry := [
   ⟨"err_empty_list", .expr (call "length" [.list []]), .err (.reject "InvalidOperationException")⟩,
   -- list `/` is rejected at run time, not at compile time
   ⟨"err_list_divide_runtime", .block [.letDecl "a" (nums [1]), .ret (call "length" [bin .div (v "a") (v "a")])],
-    .err (.unlisted "InvalidOperationException")⟩
+    .err (.script "Lists cannot be divided")⟩
 ]
 
 /-- Results of C#'s **asynchronous** entry point (`ExecuteAsync`) that differ from the
 synchronous one, by file. The model has no asynchronous path; it agrees with the synchronous
 result. Every entry is a FINDING (sync/async divergence), recorded here with the real C#
-result so that the C# test pins it:
-* `if_empty_blocks`: the async compiler (`Async/Expressions/Optimizer.cs:100`) throws
-  `ArgumentOutOfRangeException` at compile time on any empty `if`/`else`/`else if` block. -/
+result so that the C# test pins it. None is open.
+* Fixed: `if_empty_blocks` (finding F14). The async compiler (`Async/Expressions/Optimizer.cs`)
+  threw `ArgumentOutOfRangeException` at compile time on any empty `if`/`else`/`else if` block. -/
 def asyncDivergences : List (String × Expect) :=
-  [("if_empty_blocks", .err (.reject "ArgumentOutOfRangeException"))]
+  []
 
 #guard asyncDivergences.all fun (f, _) => corpus.any (·.file == f)
 

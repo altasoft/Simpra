@@ -9,10 +9,16 @@ the C# library accepts and runs.
 -/
 namespace Simpra
 
-/-! ## G5: nested chained comparisons take exponential time -/
+/-! ## G5: nested chained comparisons (finding F5, fixed)
 
-/-- `chainNest 0 = 1`, `chainNest (n+1) = when chainNest n < 5 and > 0 then 1 else 1 end`.
-Each level evaluates the level below twice (the chained comparison reuses its left operand). -/
+Before the fix, a chained comparison `e < a and > b` evaluated `e` twice (C# reused the node in
+`AndAlso(e < a, e > b)`, and the model copied that). Nesting one inside the left operand of
+another doubled the work at each level, and the former theorem `G5_cex_chained` proved
+`2 ^ n ≤ runSteps (chainNest n)` for programs of size `6n + 1`. C# now evaluates `e` once into a
+temporary (`HandleChainedComparison`), so does the model, and the same programs run in linear
+time: `G5_chained_linear`. -/
+
+/-- `chainNest 0 = 1`, `chainNest (n+1) = when chainNest n < 5 and > 0 then 1 else 1 end`. -/
 def chainNest : Nat → Expr
   | 0 => .num 1
   | n + 1 => .when [(.chained (chainNest n) .lt (.num 5) .and .gt (.num 0), .num 1)] (.num 1)
@@ -36,28 +42,16 @@ theorem chainNest_eval (h : Host) : ∀ n st, evalExpr h (chainNest n) st = .ok 
     simp only [chainNest, evalExpr, evalArms, chainNest_eval h n, Except.ok_bind']
     rfl
 
-theorem chainNest_steps (h : Host) : ∀ n st, 2 ^ n ≤ measE h (· + ·) (chainNest n) st
-  | 0, _ => by simp [chainNest, measE]
-  | n + 1, st => by
-    have ih := chainNest_steps h n st
-    have h5 : evalExpr h (.num 5) st = .ok (.num (some 5), st) := rfl
-    have hc : chainCmp .lt (.num (some 1)) (.num (some 5)) = .ok true := rfl
-    simp only [chainNest, measE, measA, thenN, chainNest_eval h n, h5, hc, Nat.pow_succ]
-    omega
-
-/-- **G5 counterexample.** The brief's bound "number of evaluation steps ≤ `p.size`" is false:
-`chainNest n` has size `6n + 1` and typechecks, but running it takes at least `2^n` steps,
-whatever the host, schema, options and heap. The cause is that a chained comparison
-`e < a and > b` evaluates `e` twice, as C# does (the expression node is reused in
-`AndAlso(e < a, e > b)`). Nesting one inside the left operand of another doubles the work at
-each level. Every effect inside `e` (property reads, host calls) is repeated as well. -/
-theorem G5_cex_chained (h : Host) (S : Schema) (o : Opts) (heap : Heap) (n : Nat) :
+/-- **G5, the former counterexample, fixed (F5).** `chainNest n` has size `6n + 1`, typechecks, and
+now runs in at most `6n + 1` steps, whatever the host, schema, options and heap. Before the fix it
+took at least `2 ^ n` steps (`G5_cex_chained`), and every host call inside the operand was
+repeated as often (C# test `EvaluationCountTests.Guarantee_G5_ChainedComparison_EvaluatesLeftOperandOnce`). -/
+theorem G5_chained_linear (h : Host) (S : Schema) (o : Opts) (heap : Heap) (n : Nat) :
     (Program.expr (chainNest n)).size = 6 * n + 1 ∧
-      2 ^ n ≤ runSteps h S o heap (.expr (chainNest n)) := by
-  refine ⟨chainNest_size n, ?_⟩
-  unfold runSteps measRun
-  simp only [typecheck, chainNest_tc, Except.ok_bind']
-  exact chainNest_steps h n _
+      runSteps h S o heap (.expr (chainNest n)) ≤ 6 * n + 1 := by
+  have hs : (Program.expr (chainNest n)).size = 6 * n + 1 := by
+    simp only [Program.size, chainNest_size]
+  exact ⟨hs, hs ▸ G5_steps_size h S o heap _⟩
 
 /-! ## G6: values can grow exponentially -/
 
@@ -107,51 +101,97 @@ theorem dbl_tcBlock : ∀ n, tcBlock Host.sample Schema.sample
       tcBlock_cons_of_ne _ _ _ _ _ (by simp), dbl_tc, Except.ok_bind']
     exact dbl_tcBlock n
 
+theorem badListWrite_dbls (vars : List (String × Ty)) : ∀ n,
+    Stmt.badListWriteList Host.sample Schema.sample vars (List.replicate n dbl ++ [.ret (.var "a")]) = false
+  | 0 => rfl
+  | n + 1 => by
+    rw [List.replicate_succ, List.cons_append]
+    simp only [Stmt.badListWriteList, badListWrite_dbls vars n, Bool.or_false]
+    rfl
+
 theorem dblProg_tc (n : Nat) :
     typecheck Host.sample Schema.sample Opts.defImm (dblProg n) = .ok [("a", .str)] := by
-  simp only [typecheck, dblProg]
+  -- no `$mutable on` in a nested block (the check of finding F6)
+  have hnm : (Stmt.letDecl "a" (.str "xx") :: (List.replicate n dbl ++ [.ret (.var "a")])).any
+      Stmt.nestedMutOn = false := by
+    simp [List.any_append, Stmt.nestedMutOn, dbl]
+  -- no in-place write to a non-local list (the check of finding F10)
+  have hlw : Stmt.badListWriteList Host.sample Schema.sample dblTs.vars
+      (Stmt.letDecl "a" (.str "xx") :: (List.replicate n dbl ++ [.ret (.var "a")])) = false := by
+    simp only [Stmt.badListWriteList, badListWrite_dbls, Bool.or_false]
+    rfl
+  simp only [typecheck, dblProg, hnm, Bool.and_false]
   rw [tcBlock_cons_of_ne _ _ _ _ _ (by simp)]
   have : tcStmt Host.sample Schema.sample (.letDecl "a" (.str "xx"))
       ⟨(ActiveOpts.ofOpts Opts.defImm).isMutable, (ActiveOpts.ofOpts Opts.defImm).canEnableMutable, []⟩ =
       .ok (.val .str, dblTs) := rfl
   simp only [this, Except.ok_bind', dbl_tcBlock]
+  simp only [bind, Except.bind, pure, Except.pure, hlw]
   rfl
 
-theorem binOp_addStr (h : Host) (a b : String) (st : State) :
+/-- **G6 (concatenation is bounded).** A string concatenation that succeeds returns a string of at
+most `maxValueSize` characters, whatever its operands (findings F2, F3, fixed: the size is checked
+before the string is built; C# `ValueSizeLimit.Check`). -/
+theorem G6_concat_bounded (h : Host) (a b : Option String) (st st' : State) (v : Value)
+    (he : binOp h .add (.str a) (.str b) st = .ok (v, st')) :
+    ∃ c, v = .str (some c) ∧ c.length ≤ maxValueSize := by
+  simp only [binOp, Value.unify, Value.isUntyped, ret, strD] at he
+  cases hcs : checkSize ((a.getD "").length + (b.getD "").length) with
+  | error e => simp [hcs] at he
+  | ok u =>
+    simp [hcs] at he
+    obtain ⟨rfl, rfl⟩ := he
+    refine ⟨_, rfl, ?_⟩
+    simp only [checkSize] at hcs
+    split at hcs
+    · simp only [String.length_append]; assumption
+    · cases hcs
+
+theorem binOp_addStr (h : Host) (a b : String) (st : State) (hs : a.length + b.length ≤ maxValueSize) :
     binOp h .add (.str (some a)) (.str (some b)) st = .ok (.str (some (a ++ b)), st) := by
-  simp [binOp, Value.unify, Value.isUntyped, ret, strD]
+  simp [binOp, Value.unify, Value.isUntyped, ret, strD, checkSize, hs]
 
 theorem dbl_exec (h : Host) : ∀ (n : Nat) (st : State) (s : String),
-    st.heap.objs 0 "a" = none → st.lookup "a" = some (.str (some s)) →
+    st.heap.objs 0 "a" = none → st.lookup "a" = some (.str (some s)) → 2 ^ n * s.length ≤ maxValueSize →
     ∃ s' st', execBlock h (List.replicate n dbl ++ [.ret (.var "a")]) st =
       .ok (some (.str (some s')), st') ∧ s'.length = 2 ^ n * s.length
-  | 0, st, s, hroot, ha => by
+  | 0, st, s, hroot, ha, _ => by
     refine ⟨s, st, ?_, by simp⟩
     simp [execBlock, execStmt, evalExpr, hroot, ha, ret]
     rfl
-  | n + 1, st, s, hroot, ha => by
+  | n + 1, st, s, hroot, ha, hcap => by
     have ha0 : st.env.lookup "a" = some (.str (some s)) := ha
+    have h2 : 2 ≤ 2 ^ (n + 1) := by
+      have := Nat.one_le_two_pow (n := n)
+      rw [Nat.pow_succ]; omega
+    have hss : s.length + s.length ≤ maxValueSize := by
+      have := Nat.mul_le_mul_right s.length h2
+      omega
     have hexec : execStmt h dbl st = .ok (none, st.bind "a" (.str (some (s ++ s)))) := by
-      simp [execStmt, dbl, execAssign, isMemberLhs, hroot, evalExpr, binOp_addStr, ha0,
+      simp [execStmt, dbl, execAssign, isMemberLhs, hroot, evalExpr, binOp_addStr h s s st hss, ha0,
         State.lookup, Value.sameCtor, ret]
     have hroot' : (st.bind "a" (.str (some (s ++ s)))).heap.objs 0 "a" = none := hroot
     have ha' : (st.bind "a" (.str (some (s ++ s)))).lookup "a" = some (.str (some (s ++ s))) := by
       simp [State.lookup, State.bind_lookup]
-    obtain ⟨s', st', he, hl⟩ := dbl_exec h n _ (s ++ s) hroot' ha'
+    have hcap' : 2 ^ n * (s ++ s).length ≤ maxValueSize := by
+      rw [String.length_append, ← Nat.two_mul, ← Nat.mul_assoc, ← Nat.pow_succ]
+      exact hcap
+    obtain ⟨s', st', he, hl⟩ := dbl_exec h n _ (s ++ s) hroot' ha' hcap'
     refine ⟨s', st', ?_, ?_⟩
     · rw [List.replicate_succ, List.cons_append]
       simp only [execBlock, hexec, Except.ok_bind']
       exact he
     · rw [hl, String.length_append, Nat.pow_succ, Nat.mul_assoc, Nat.two_mul]
 
-/-- **G6 counterexample (exponential growth).** `dblProg n` (`let a = 'xx'` followed by `n`
-copies of `a = a + a`, then `return a`) has size `5n + 5` and typechecks, and it returns a
-string of length `2^(n+1)`. A script's memory use is therefore not bounded by any polynomial
-in its length: each self-concatenation doubles the value. This holds under every mutability
-mode (`a` is a local variable). -/
-theorem G6_cex_exponential (n : Nat) :
+/-- **G6 (exponential growth, up to the cap).** `dblProg n` (`let a = 'xx'` followed by `n` copies
+of `a = a + a`, then `return a`) has size `5n + 5`, typechecks, and, while the result fits the size
+limit (`2^(n+1) ≤ maxValueSize`), returns a string of length `2^(n+1)`: the value still doubles
+at each step. Beyond the cap the doubling that would exceed it fails with a run-time
+`SimpraException` (`G6_concat_bounded`), so no value is larger than `maxValueSize`. (Formerly
+`G6_cex_exponential`, without the cap: memory was unbounded, findings F2, F3.) -/
+theorem G6_doubling_capped (n : Nat) (hcap : 2 ^ (n + 1) ≤ maxValueSize) :
     (dblProg n).size ≤ 10 * n + 10 ∧
-      2 ^ n ≤ resultSize (run Host.sample Schema.sample Opts.defImm Heap.sample (dblProg n)) := by
+      resultSize (run Host.sample Schema.sample Opts.defImm Heap.sample (dblProg n)) = 2 ^ (n + 1) := by
   refine ⟨by rw [dblProg_size]; omega, ?_⟩
   let st0 : State :=
     { env := [("a", Ty.str.missing)], heap := Heap.sample, opts := ActiveOpts.ofOpts Opts.defImm,
@@ -159,7 +199,10 @@ theorem G6_cex_exponential (n : Nat) :
   let st1 := st0.bind "a" (.str (some "xx"))
   have hroot : st1.heap.objs 0 "a" = none := rfl
   have ha : st1.lookup "a" = some (.str (some "xx")) := by simp [st1, State.lookup, State.bind_lookup]
-  obtain ⟨s', st', he, hl⟩ := dbl_exec Host.sample n st1 "xx" hroot ha
+  have hxx : 2 ^ n * "xx".length ≤ maxValueSize := by
+    have : "xx".length = 2 := rfl
+    rw [this, Nat.mul_comm, ← Nat.pow_succ']; exact hcap
+  obtain ⟨s', st', he, hl⟩ := dbl_exec Host.sample n st1 "xx" hroot ha hxx
   have hlet : execStmt Host.sample (.letDecl "a" (.str "xx")) st0 = .ok (none, st1) := rfl
   have hrun : run Host.sample Schema.sample Opts.defImm Heap.sample (dblProg n) =
       execBlock Host.sample (.letDecl "a" (.str "xx") :: (List.replicate n dbl ++ [.ret (.var "a")])) st0 := by
@@ -169,8 +212,7 @@ theorem G6_cex_exponential (n : Nat) :
   rw [hrun, execBlock, hlet, Except.ok_bind']
   simp only [he, resultSize, Value.size]
   have h2 : "xx".length = 2 := rfl
-  rw [hl, h2]
-  omega
+  rw [hl, h2, Nat.pow_succ]
 
 /-- `'x' * k`. -/
 def repeatProg (k : Nat) : Program := .expr (.binary .mul (.str "x") (.num (Dec.ofNat k)))
@@ -188,13 +230,15 @@ theorem length_join_replicate (x : String) (k : Nat) :
   rw [String.join, length_foldl_replicate]
   simp
 
-/-- **G6 counterexample (repetition).** `'x' * k` has size 3 for every `k`, typechecks, and
-returns a string of length `k`, for any `k` up to `Int32.MaxValue` (`Enumerable.Repeat`,
-Types/SimpraString.cs:37-39). So even without self-concatenation, the size of a result is not
-bounded by the size of the program: one literal sets it. -/
-theorem G6_cex_repeat (h : Host) (S : Schema) (o : Opts) (heap : Heap) (k : Nat)
+/-- **G6 (repetition is bounded).** `'x' * k` has size 3 for every `k` and typechecks. For `k` up to
+`maxValueSize` it returns a string of length `k`; for a larger `k` (up to `Int32.MaxValue`) it fails
+with a run-time `SimpraException` before the string is built, so its result size is 0. (Formerly
+`G6_cex_repeat`: the result had length `k` for every `k`, e.g. 2 000 000 000 characters (4 GB) from
+three tokens; finding F3.) -/
+theorem G6_repeat_bounded (h : Host) (S : Schema) (o : Opts) (heap : Heap) (k : Nat)
     (hk : k ≤ 2147483647) :
-    (repeatProg k).size = 3 ∧ resultSize (run h S o heap (repeatProg k)) = k := by
+    (repeatProg k).size = 3 ∧
+      resultSize (run h S o heap (repeatProg k)) = if k ≤ maxValueSize then k else 0 := by
   refine ⟨rfl, ?_⟩
   have hnum : checkedNum (Dec.ofNat k) = .ok (.num (some (Dec.ofNat k))) := by
     rw [checkedNum_eq, if_pos (by simp [Dec.ofNat, Dec.maxAbs]; omega)]
@@ -207,8 +251,10 @@ theorem G6_cex_repeat (h : Host) (S : Schema) (o : Opts) (heap : Heap) (k : Nat)
   simp only [evalExpr, hnum, Except.ok_bind']
   have hk0 : ¬ ((k : Int) < 0) := by omega
   have hx : "x".length = 1 := rfl
-  simp [binOp, Value.unify, Value.isUntyped, hint, ret, resultSize, Value.size, hk0,
-    length_join_replicate, hx]
+  by_cases hcap : k ≤ maxValueSize
+  · simp [binOp, Value.unify, Value.isUntyped, hint, ret, resultSize, Value.size, hk0,
+      length_join_replicate, hx, checkSize, hcap]
+  · simp [binOp, Value.unify, Value.isUntyped, hint, ret, resultSize, hk0, hx, checkSize, hcap]
 
 /-! ## G1: host functions widen the reachable set -/
 
@@ -379,19 +425,15 @@ theorem G2_cex_nonConforming :
 
 /-! ## Task 7 findings reproduced by the model (findings table in formal/GUARANTEES.md) -/
 
-/-- **G2 finding (silent drop).** On the corpus heap under `Immutable`, an index write to the
-model list property `Values` is accepted, goes to a fresh copy and is lost: `Values[1] = 9;
-return Values[1]` returns 1. C#: `ImmutabilityTests.Finding_G2_ModelListWriteSilentlyDropped`. -/
-theorem G2_finding_modelListIndexWriteDropped :
-    retOf (Conformance.go (.block [.assign (.index (.var "Values") (Conformance.n 1)) (Conformance.n 9),
-      .ret (.index (.var "Values") (Conformance.n 1))])) = some (some (.num (some 1))) := by
-  decide
-
-/-- **G2 finding (silent drop).** `Values += 4; return length(Values)` returns 3 under
-`Immutable`: the append goes to a copy. -/
-theorem G2_finding_modelListAppendDropped :
-    retOf (Conformance.go (.block [.compound (.var "Values") .add (Conformance.n 4),
-      .ret (.call "length" [.var "Values"])])) = some (some (.num (some 3))) := by
+/-- **G2 (F10, fixed) on the corpus heap.** Under `Immutable`, an index write or an append to the
+model list property `Values` is rejected at compile time. Before the fix both were accepted, went
+to a fresh copy and were lost (`Values[1] = 9; return Values[1]` returned 1, `Values += 4; return
+length(Values)` returned 3). C#: `ImmutabilityTests.Guarantee_G2_ModelListWrite_IsRejected`. -/
+theorem G2_modelListWriteRejected_corpus :
+    errOf (Conformance.go (.block [.assign (.index (.var "Values") (Conformance.n 1)) (Conformance.n 9),
+      .ret (.index (.var "Values") (Conformance.n 1))])) = some (modelListWrite "list") ∧
+    errOf (Conformance.go (.block [.compound (.var "Values") .add (Conformance.n 4),
+      .ret (.call "length" [.var "Values"])])) = some (modelListWrite "list") := by
   decide
 
 /-- **G16 (value-type default, matches C#).** On the corpus heap `Transfer.Customer` is null.

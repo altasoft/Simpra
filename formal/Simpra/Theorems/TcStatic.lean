@@ -269,7 +269,15 @@ theorem typecheck_static (h : Host) (S : Schema) (o : Opts) (p : Program) :
   cases p with
   | block ss =>
     simp only [typecheck]
-    exact SE.bind (SE.tcBlock h S ss _) fun _ => SE.ok _
+    split
+    · -- a nested `$mutable on` (finding F6): a compile-time error
+      intro e he; cases he; trivial
+    · refine SE.bind (SE.ok _) fun _ => SE.bind (SE.tcBlock h S ss _) fun r => ?_
+      -- the F10 post-check: an in-place write to a non-local list is a compile-time error
+      simp only [bind, Except.bind, pure, Except.pure]
+      split
+      · intro e he; cases he; trivial
+      · exact SE.ok _
   | expr e =>
     simp only [typecheck]
     exact SE.bind (SE.tcExpr h S [] e) fun _ => SE.ok _

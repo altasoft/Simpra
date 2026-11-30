@@ -153,7 +153,7 @@ def newList (xs : List Value) (st : State) : EvalM :=
 Types/SimpraNumber.cs:90, SimpraString.cs:46, SimpraBool.cs:51, SimpraDate.cs:61). -/
 def appendScalar (a : Value) (b : Option Ref) (st : State) : EvalM :=
   let xs := st.elems b
-  if allSame a xs then newList (xs ++ [a]) st else typeErr "scalar + list"
+  if allSame a xs then do checkSize (xs.length + 1); newList (xs ++ [a]) st else typeErr "scalar + list"
 
 /-- `in` (`T.In`, e.g. Types/SimpraNumber.cs:101): ordinal `Contains`, ignores `$case_sensitive`. -/
 def inList (a : Value) (b : Value) (st : State) : Except Err Bool :=
@@ -262,7 +262,7 @@ def binOp (h : Host) (op : BinOp) (l r : Value) (st : State) : EvalM :=
       if op == .add then appendScalar l b st else typeErr "operator on scalar and list"
     | .str a, .str b =>
       match op with
-      | .add => ret (.str (some (strD a ++ strD b))) st
+      | .add => do checkSize ((strD a).length + (strD b).length); ret (.str (some (strD a ++ strD b))) st
       | .div =>
         -- Types/SimpraString.cs:40-42: Split; missing operand → missing list
         match a, b with
@@ -272,16 +272,23 @@ def binOp (h : Host) (op : BinOp) (l r : Value) (st : State) : EvalM :=
         | _, _ => ret (.list none) st
       | _ => typeErr "string operator"
     -- Types/SimpraString.cs:44-45: concatenation with invariant formatting
-    | .str a, .bool b => if op == .add then ret (.str (some (strD a ++ fmtBool (boolD b)))) st else typeErr "string operator"
+    | .str a, .bool b =>
+      if op == .add then do
+        checkSize ((strD a).length + (fmtBool (boolD b)).length)
+        ret (.str (some (strD a ++ fmtBool (boolD b)))) st
+      else typeErr "string operator"
     | .str a, .num b =>
       match op with
-      | .add => ret (.str (some (strD a ++ fmtDec (numD b)))) st
+      | .add => do
+        checkSize ((strD a).length + (fmtDec (numD b)).length)
+        ret (.str (some (strD a ++ fmtDec (numD b)))) st
       | .mul =>
         -- Types/SimpraString.cs:37-39: Enumerable.Repeat(a, (int)b)
         match a, b with
         | some x, some n => do
           let k ← toInt32 n
-          if k < 0 then throw (Err.unlisted "ArgumentOutOfRangeException")
+          -- a negative count repeats zero times (`Math.Max(0, n)`; F18 fixed); size checked first (F3)
+          checkSize (x.length * k.toNat)
           ret (.str (some (String.join (List.replicate k.toNat x)))) st
         | _, _ => ret l st
       | _ => typeErr "string operator"
@@ -306,13 +313,15 @@ def binOp (h : Host) (op : BinOp) (l r : Value) (st : State) : EvalM :=
       let xs := st.elems a
       let ys := st.elems b
       match op with
-      | .add => newList (xs ++ ys) st
+      | .add => do checkSize (xs.length + ys.length); newList (xs ++ ys) st
       | .sub => newList (listExcept xs ys) st
       | .mul => newList (listIntersect xs ys) st
-      | .div => .error (Err.unlisted "InvalidOperationException")
+      | .div => .error (Err.script "Lists cannot be divided") -- F18 fixed (run time, as before)
       | _ => typeErr "list //"
     | .list a, x =>
-      if op == .add && allSame x (st.elems a) then newList (st.elems a ++ [x]) st
+      if op == .add && allSame x (st.elems a) then do
+        checkSize ((st.elems a).length + 1)
+        newList (st.elems a ++ [x]) st
       else typeErr "list operator"
     | _, _ => typeErr "binary operator"
 
@@ -371,8 +380,8 @@ def indexRead (v iv : Value) (miss : Value) (st : State) : EvalM :=
         | [] => .obj none) st -- no static typing: element type unknown for an empty list
   -- a null dictionary reads as `default(V)` (the `notNull` test, cs:591)
   | .obj none, _ => ret miss st
-  -- `TryGetValue(null)` throws ArgumentNullException when run (a G17 finding)
-  | .obj (some _), .str none => .error (.unlisted "ArgumentNullException")
+  -- a missing key reads as a missing value (null-key check before `TryGetValue`; F17 fixed)
+  | .obj (some _), .str none => ret miss st
   | .obj (some o), .str (some k) =>
     match st.heap.objs o k with
     | some x => ret x (st.emit (.readProp o k))
@@ -410,7 +419,7 @@ def callFn (h : Host) (f : String) (args : List Value) (builtin? : Option Bool) 
   | "round", [.num none, .num _] => ret (.num none) st
   | "round", [.num (some a), .num d] => do
     let k ← toInt32 (numD d)
-    if k < 0 || k > 28 then throw (Err.unlisted "ArgumentOutOfRangeException")
+    if k < 0 || k > 28 then throw (Err.script "round: the number of decimal places must be between 0 and 28")
     ret (.num (some (a.roundTo k.toNat))) st
   -- :27
   | "abs", [.num a] => ret (.num (a.map Dec.abs)) st
@@ -433,14 +442,14 @@ def callFn (h : Host) (f : String) (args : List Value) (builtin? : Option Bool) 
   | "number", [.str none] => ret (.num none) st
   | "number", [.str (some s)] =>
     match parseNumber s with
-    | none => .error (.unlisted "FormatException")
+    | none => ret (.num none) st -- not a number: missing value (F19 fixed)
     | some q => do ret (← checkedNum q) st
   | "number", [.bool b] => ret (.num (b.map fun x => if x then 1 else 0)) st
   -- :37 DateTime.Parse(InvariantCulture)
   | "date", [.str none] => ret (.date none) st
   | "date", [.str (some s)] =>
     match parseDate s with
-    | none => .error (.unlisted "FormatException") -- controller run: `date('x')`
+    | none => ret (.date none) st -- not a date: missing value (F19 fixed)
     | some t => ret (.date (some t)) st
   -- :13-14 / Types/SimpraString.cs:66-90; missing input passes through
   | "substring", [.str none, .num _] | "substring", [.str none, .num _, .num _] => ret (.str none) st
@@ -512,16 +521,18 @@ def evalExpr (h : Host) : Expr → State → EvalM
     let (lv, st) ← evalExpr h l st
     let (rv, st) ← evalExpr h r st
     binOp h op lv rv st
-  | .chained e lo a _ ro b, st => do
-    -- HandleChainedComparison (binary.cs:54-60): `(e lo a) AndAlso (e ro b)`. The connective
-    -- is ignored (always AND) and `e` is evaluated twice (the node is reused).
+  | .chained e lo a conj ro b, st => do
+    -- HandleChainedComparison (binary.cs): `t = e; (t lo a) AndAlso (t ro b)` for `and`,
+    -- `(t lo a) OrElse (t ro b)` for `or`. `e` is evaluated once into a temporary (finding F5,
+    -- fixed), and the connective is honoured (finding F27, fixed: `or` used to mean AND).
+    -- Short circuit: `and` stops on a false first comparison, `or` on a true one.
     let (m, st) ← evalExpr h e st
     let (av, st) ← evalExpr h a st
-    if !(← chainCmp lo m av) then retBool false st
+    let first ← chainCmp lo m av
+    if first = (conj == .or) then retBool first st
     else
-      let (m2, st) ← evalExpr h e st
       let (bv, st) ← evalExpr h b st
-      retBool (← chainCmp ro m2 bv) st
+      retBool (← chainCmp ro m bv) st
   | .cmp op l r, st => do
     let (lv, st) ← evalExpr h l st
     let (rv, st) ← evalExpr h r st
@@ -593,8 +604,8 @@ def execAssign (h : Host) (lhs rhs : Expr) (st : State) : Except Err State :=
     let (v, st) ← evalExpr h rhs st
     match ov with
     | .obj (some o) => writeProp o p v st
-    -- Write access has no null check (SimpraParserVisitor.cs:215-222): NullReferenceException.
-    | .obj none => .error (Err.unlisted "NullReferenceException")
+    -- A write through a missing object is a SimpraException (HandleAssignment null check; F16 fixed).
+    | .obj none => .error (Err.script "Cannot set a property: the object it belongs to is missing")
     -- Expression.Property on a type without that property: ArgumentException.
     -- UNVERIFIED (not run): exception kind.
     | _ => exprErr "ArgumentException"
@@ -612,9 +623,9 @@ def execAssign (h : Host) (lhs rhs : Expr) (st : State) : Except Err State :=
       else match rf with
         | some r =>
           if 0 ≤ k && k < xs.length then .ok (st.writeList r (xs.set k.toNat v))
-          else .error (Err.unlisted "ArgumentOutOfRangeException")
-        | none => .error (Err.unlisted "ArgumentOutOfRangeException")
-    | .obj none, _ => .error (Err.unlisted "ArgumentOutOfRangeException")
+          else .error (Err.script "List index is outside the list")
+        | none => .error (Err.script "List index is outside the list")
+    | .obj none, _ => .error (Err.script "List index is outside the list")
     -- Dictionary (interop object) indexer target: `Expression.Assign` on the
     -- `TryGetValue` block throws ArgumentException "Expression must be writeable" at compile
     -- time (confirmed against the real library by the controller).
@@ -644,7 +655,10 @@ def execCompound (h : Host) (lhs : Expr) (op : AddSub) (rhs : Expr) (st : State)
     pure (store (.num (some q)) st)
   -- Types/SimpraString.cs:63-64 (no SubtractAndAssign)
   | .str a, .str b =>
-    if op == .add then pure (store (.str (some (strD a ++ strD b))) st) else typeErr "SubtractAndAssign"
+    if op == .add then do
+      checkSize ((strD a).length + (strD b).length)
+      pure (store (.str (some (strD a ++ strD b))) st)
+    else typeErr "SubtractAndAssign"
   -- Types/SimpraBool.cs:68-69: += is AND, -= is OR
   | .bool a, .bool b =>
     pure (store (.bool (some (if op == .add then boolD a && boolD b else boolD a || boolD b))) st)
@@ -661,8 +675,8 @@ def execCompound (h : Host) (lhs : Expr) (op : AddSub) (rhs : Expr) (st : State)
         if op == .add then xs ++ other else xs.filter (fun e => !containsEq other e)
       | _ => if op == .add then xs ++ [x] else removeFirst x xs
     match x with
-    | .list _ => .ok (st.writeList r ys)
-    | _ => if allSame x xs then .ok (st.writeList r ys) else typeErr "AddAndAssign element type"
+    | .list _ => do checkSize ys.length; .ok (st.writeList r ys)
+    | _ => if allSame x xs then do checkSize ys.length; .ok (st.writeList r ys) else typeErr "AddAndAssign element type"
   -- Missing list: `SimpraList(null)` still owns an empty `List<T>` (Types/SimpraList.cs:15),
   -- which `AddAndAssign` fills (controller run: `let l = NullList; l += 4; return length(l)` → 1).
   -- Model boundary: the result is a present list here; C# keeps HasValue = false.

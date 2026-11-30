@@ -93,19 +93,24 @@ theorem run_of_typecheck_error {h S o heap p e} (he : typecheck h S o p = .error
     run h S o heap p = .error e := by
   unfold run; rw [he]; rfl
 
-/-- A block whose prefix typechecks and whose remainder fails to typecheck fails to run with
-the remainder's error. -/
+/-- A block whose prefix typechecks and whose remainder fails to typecheck with a compile-time
+error fails to run with a compile-time error: the remainder's, or the one for a nested
+`$mutable on` (finding F6), which `typecheck` checks first. -/
 theorem run_prefix_error {h : Host} {S : Schema} {o : Opts} {heap : Heap} {pre rest : List Stmt}
-    {b : BTy} {ts1 : TState} {err : Err}
+    {b : BTy} {ts1 : TState} {m : String}
     (hpre : tcBlock h S pre (TState.init o) = .ok (b, ts1)) (hrest : rest ≠ [])
-    (herr : tcBlock h S rest ts1 = .error err) :
-    run h S o heap (.block (pre ++ rest)) = .error err := by
-  apply run_of_typecheck_error
-  simp only [typecheck]
-  have := tcBlock_append h S pre (TState.init o) b ts1 rest hpre hrest
-  simp only [TState.init] at this
-  rw [this, herr]
-  rfl
+    (herr : tcBlock h S rest ts1 = .error (.compile m)) :
+    ∃ m', run h S o heap (.block (pre ++ rest)) = .error (.compile m') := by
+  have htc : ∃ m', typecheck h S o (.block (pre ++ rest)) = .error (.compile m') := by
+    simp only [typecheck]
+    split
+    · exact ⟨_, rfl⟩
+    · have := tcBlock_append h S pre (TState.init o) b ts1 rest hpre hrest
+      simp only [TState.init] at this
+      rw [this, herr]
+      exact ⟨m, rfl⟩
+  obtain ⟨m', h'⟩ := htc
+  exact ⟨m', run_of_typecheck_error h'⟩
 
 /-! ## G3: `$mutable on` under `Immutable` -/
 
@@ -122,7 +127,7 @@ theorem G3_mutableRejected (h : Host) (S : Schema) (heap : Heap) (cs : Bool) (pr
       .error (.compile m) := by
   have hf := tcBlock_facts h S pre _ b ts1 hpre
   have hce : ts1.canEnable = false := by rw [hf.2.1]; rfl
-  refine ⟨"Cannot enable mutable state in this context", run_prefix_error hpre (by simp) ?_⟩
+  refine run_prefix_error (m := "Cannot enable mutable state in this context") hpre (by simp) ?_
   unfold tcBlock
   unfold tcStmt
   simp [hce]
@@ -160,7 +165,7 @@ theorem G3_mutableRejected_inBranch (h : Host) (S : Schema) (heap : Heap) (cs : 
   have hf := tcBlock_facts h S pre _ b ts1 hpre
   have hce : ts1.canEnable = false := by rw [hf.2.1]; rfl
   have hin := tcBlock_mutableRejected h S ts1 hce bpre bpost b' ts2 hbpre
-  refine ⟨"Cannot enable mutable state in this context", run_prefix_error hpre (by simp) ?_⟩
+  refine run_prefix_error (m := "Cannot enable mutable state in this context") hpre (by simp) ?_
   unfold tcBlock
   unfold tcStmt
   simp [hc, hin]
@@ -186,8 +191,8 @@ theorem G12_undeclared (h : Host) (S : Schema) (o : Opts) (heap : Heap) (pre pos
     (hpre : tcBlock h S pre (TState.init o) = .ok (b, ts1))
     (hroot : S.props S.root x = none) (hx : ts1.vars.lookup x = none) :
     ∃ m, run h S o heap (.block (pre ++ .ret (.var x) :: post)) = .error (.compile m) := by
-  refine ⟨s!"Identifier '{x}' not found. Neither property of a model nor local variable",
-    run_prefix_error hpre (by simp) ?_⟩
+  refine run_prefix_error (m := s!"Identifier '{x}' not found. Neither property of a model nor local variable")
+    hpre (by simp) ?_
   unfold tcBlock
   unfold tcStmt
   unfold tcExpr
@@ -207,7 +212,7 @@ theorem G12_noRedeclare (h : Host) (S : Schema) (o : Opts) (heap : Heap) (pre po
     · simp [hr, throw_eq]
     · simp [hr, hx, throw_eq]
   obtain ⟨m, hm⟩ := hstep
-  refine ⟨m, run_prefix_error hpre (by simp) ?_⟩
+  refine run_prefix_error (m := m) hpre (by simp) ?_
   unfold tcBlock
   simp [hm]
 
@@ -218,7 +223,7 @@ theorem G12_noRootShadow (h : Host) (S : Schema) (o : Opts) (heap : Heap) (pre p
     (hpre : tcBlock h S pre (TState.init o) = .ok (b, ts1))
     (hroot : S.isRoot x = true) (he : tcExpr h S ts1.vars e = .ok t) :
     ∃ m, run h S o heap (.block (pre ++ .letDecl x e :: post)) = .error (.compile m) := by
-  refine ⟨s!"Property '{x}' is already declared in model", run_prefix_error hpre (by simp) ?_⟩
+  refine run_prefix_error (m := s!"Property '{x}' is already declared in model") hpre (by simp) ?_
   unfold tcBlock
   unfold tcStmt
   simp [he, hroot, throw_eq]
@@ -249,14 +254,26 @@ def errOf (r : Except Err (Option Value × State)) : Option Err :=
   | .ok _ => none
   | .error e => some e
 
-/-- **G14 finding: `$mutable` is compile-time and textual.** Under `DefaultImmutable`, a
-`$mutable on` inside a branch that never runs (`if false`) still enables model writes for the
-code after it: the write `Amount = 1` succeeds and the program returns 1, while the same write
-without the dead branch is rejected (`Err.compile`, "Cannot mutate state"). This matches C#,
-where `IsMutable` is a flag of the expression-tree builder, set while visiting the branch. It is
-a documented behaviour of the language, not a bug in the model. -/
-theorem G14_mutableIsTextual :
-    retOf (run Host.sample Schema.sample Opts.defImm Heap.sample g14Prog) = some (some (.num (some 1))) ∧
+/-- **G14: `$mutable on` is allowed only at the top level** (finding F6, fixed). Whenever the
+options allow enabling mutability (`DefaultImmutable`, `DefaultMutable`), a block with a
+`$mutable on` inside an `if`/`else` branch is rejected at compile time, whatever the branch's
+condition, so a directive in code that never runs can no longer enable model writes. (Under
+`Immutable` every `$mutable on` is rejected anyway, G3.) -/
+theorem G14_nestedMutableRejected (h : Host) (S : Schema) (o : Opts) (heap : Heap) (ss : List Stmt)
+    (hce : (ActiveOpts.ofOpts o).canEnableMutable = true) (hn : ss.any Stmt.nestedMutOn = true) :
+    run h S o heap (.block ss) =
+      .error (.compile "The '$mutable on' directive is allowed only at the top level of a script, not inside a block") := by
+  apply run_of_typecheck_error
+  simp only [typecheck, hce, hn, Bool.and_self, ite_true]
+  rfl
+
+/-- **G14 example: the former finding.** Before F6 was fixed, `g14Prog` (`if false then $mutable on
+end; Amount = 1; return Amount`) returned 1 under `DefaultImmutable` and wrote the model, while
+`g14Plain` (the same write without the dead branch) was rejected. Now both are rejected at compile
+time. -/
+theorem G14_mutableNotTextual :
+    errOf (run Host.sample Schema.sample Opts.defImm Heap.sample g14Prog) =
+      some (.compile "The '$mutable on' directive is allowed only at the top level of a script, not inside a block") ∧
     errOf (run Host.sample Schema.sample Opts.defImm Heap.sample g14Plain) =
       some (.compile "Cannot mutate state when it's in immutable state") := by
   refine ⟨by decide, by decide⟩
@@ -333,33 +350,33 @@ theorem G15_dictRead_value (h : Host) (e i : Expr) (st st1 st2 : State) (dv iv :
   · cases iv <;> rfl
   · simp [indexRead, hk, ret]
 
-/-- **G15 finding (dictionary read, null key).** `D[k]` with a missing (null) string key throws
-`ArgumentNullException` from `TryGetValue` at run time. -/
+/-- **G15 (dictionary read, null key).** `D[k]` with a missing (null) string key reads as a
+missing value, like an absent key. (Finding F17, fixed: `TryGetValue` threw
+`ArgumentNullException`.) -/
 theorem G15_dictNullKey (o : ObjId) (miss : Value) (st : State) :
-    indexRead (.obj (some o)) (.str none) miss st = .error (.unlisted "ArgumentNullException") := rfl
+    indexRead (.obj (some o)) (.str none) miss st = .ok (miss, st) := rfl
 
-/-- **G15 finding (`substring`).** `substring` clamps out-of-range indices and counts, but its
-Int32 arithmetic is unchecked: an index or count outside Int32 is `overflow` (the `(int)`
-conversion), and a start plus length that wraps past `Int32.MaxValue` makes
-`String.Substring` throw `ArgumentOutOfRangeException`. Those are the only failures. -/
+/-- **G15 (`substring`).** `substring` clamps out-of-range indices and counts. Its only failure
+is `overflow`, for an index or count outside Int32 (the `(int)` conversion). (Finding F17, fixed:
+a start plus length that wrapped past `Int32.MaxValue` made `String.Substring` throw
+`ArgumentOutOfRangeException`; the sum is now computed in 64 bits.) -/
 theorem G15_substringErrors (s : String) (i n : Dec) (e : Err)
-    (he : substringImpl s i n = .error e) :
-    e = .overflow ∨ e = .unlisted "ArgumentOutOfRangeException" := by
+    (he : substringImpl s i n = .error e) : e = .overflow := by
   unfold substringImpl at he
   cases h1 : toInt32 i with
   | error e1 =>
     rw [h1] at he; cases he
-    rw [toInt32_eq] at h1; split at h1 <;> cases h1; exact Or.inl rfl
+    rw [toInt32_eq] at h1; split at h1 <;> cases h1; rfl
   | ok a =>
     rw [h1] at he
     cases h2 : toInt32 n with
     | error e2 =>
       simp only [Except.ok_bind', h2] at he; cases he
-      rw [toInt32_eq] at h2; split at h2 <;> cases h2; exact Or.inl rfl
+      rw [toInt32_eq] at h2; split at h2 <;> cases h2; rfl
     | ok b =>
       simp only [Except.ok_bind', h2] at he
       repeat' (first | split at he | (simp only [throw_eq] at he))
-      all_goals first | (cases he; exact Or.inr rfl) | cases he
+      all_goals cases he
 
 /-! ## G16: no null references -/
 
@@ -403,46 +420,47 @@ theorem G16_memberOfNull_hasValue (h : Host) (e : Expr) (p c : String) (t : Ty) 
   rw [Ty.nullRead_hasValue _ _ hs]
   rfl
 
-/-- **G16 finding (member write through null).** Writing a member of a null object
-(`NullChild.Name = 'x'`, model writes enabled) throws `NullReferenceException` at run time: the
-write path has no null check (SimpraParserVisitor.cs:215-222). -/
+/-- **G16 (member write through null).** Writing a member of a null object
+(`NullChild.Name = 'x'`, model writes enabled) is a run-time `SimpraException` (`script`).
+(Finding F16, fixed: the write path had no null check and threw `NullReferenceException`.) -/
 theorem G16_writeThroughNull (h : Host) (e rhs : Expr) (p : String) (st st1 st2 : State) (v : Value)
     (hm : st.opts.isMutable = true)
     (he : evalExpr h e st = .ok (.obj none, st1)) (hr : evalExpr h rhs st1 = .ok (v, st2)) :
-    execAssign h (.member e p) rhs st = .error (.unlisted "NullReferenceException") := by
+    execAssign h (.member e p) rhs st =
+      .error (.script "Cannot set a property: the object it belongs to is missing") := by
   simp only [execAssign, hm, Bool.not_true, Bool.false_and, Bool.false_eq_true, if_false, he,
     Except.ok_bind', hr]
 
 /-! ## G18: conversions -/
 
-/-- **G18 (`number`).** `number(s)` of a present string fails only with
-`FormatException` (unparsable) or `overflow` (beyond the `decimal` range, e.g. 29+ digits). A
-missing string gives a missing number. -/
+/-- **G18 (`number`).** `number(s)` of a present string fails only with `overflow` (beyond the
+`decimal` range, e.g. 29+ digits); an unparsable string gives a missing number, as a missing
+string does. (Finding F19, fixed: an unparsable string threw `FormatException`.) -/
 theorem G18_number (h : Host) (s : String) (st : State) (e : Err)
     (he : callFn h "number" [.str (some s)] (some true) st = .error e) :
-    e = .unlisted "FormatException" ∨ e = .overflow := by
+    e = .overflow := by
   simp only [callFn, show ((some true : Option Bool) == some false) = false from rfl,
     Bool.false_eq_true, if_false] at he
   cases hp : parseNumber s with
-  | none => rw [hp] at he; cases he; exact Or.inl rfl
+  | none => rw [hp] at he; cases he
   | some q =>
     rw [hp] at he
     simp only [checkedNum_eq] at he
     split at he
     · cases he
-    · cases he; exact Or.inr rfl
+    · cases he; rfl
 
 theorem G18_numberMissing (h : Host) (st : State) :
     callFn h "number" [.str none] (some true) st = .ok (.num none, st) := rfl
 
-/-- **G18 (`date`).** `date(s)` of a present string fails only with `FormatException`. -/
+/-- **G18 (`date`).** `date(s)` never fails: an unparsable string gives a missing date.
+(Finding F19, fixed: it threw `FormatException`.) -/
 theorem G18_date (h : Host) (s : String) (st : State) (e : Err)
-    (he : callFn h "date" [.str (some s)] (some true) st = .error e) :
-    e = .unlisted "FormatException" := by
+    (he : callFn h "date" [.str (some s)] (some true) st = .error e) : False := by
   simp only [callFn, show ((some true : Option Bool) == some false) = false from rfl,
     Bool.false_eq_true, if_false] at he
   cases hp : parseDate s with
-  | none => rw [hp] at he; cases he; rfl
+  | none => rw [hp] at he; cases he
   | some t => rw [hp] at he; cases he
 
 /-! ## G19: empty and missing aggregates -/
@@ -478,17 +496,17 @@ returns is either
 * a compile-time error (`compile`: SimpraException; `reject`: an `Expression` factory
   exception), and then it is exactly `typecheck`'s error, so the program never ran; or
 * a run-time error: `overflow`, `divByZero`, a host function's own exception (`hostThrew`), a
-  regex timeout, or `unlisted e` with `e ∈ KnownUnlisted`.
+  regex timeout, or a run-time `SimpraException` from a built-in (`script`).
 
-`badConversion` never occurs. Each `KnownUnlisted` entry is a confirmed finding (see its
-docstring). -/
+`badConversion` never occurs, and no raw .NET exception (`unlisted`) is reachable any more:
+`KnownUnlisted` is empty since findings F15–F21 were fixed (they were six raw exception types). -/
 theorem G17_errorWhitelist (h : Host) (S : Schema) (o : Opts) (heap : Heap) (p : Program)
     (kind : ObjId → Option Ty) (hheap : heap.conformsVia S kind)
     (hhost : h.fnConforms kind heap.lists heap.next) (hsig : h.sigWf)
     (e : Err) (hr : run h S o heap p = .error e) :
     (typecheck h S o p = .error e ∧ ((∃ m, e = .compile m) ∨ (∃ x, e = .reject x))) ∨
     e = .overflow ∨ e = .divByZero ∨ (∃ n, e = .hostThrew n) ∨ e = .regexTimeout ∨
-    (∃ x, e = .unlisted x ∧ x ∈ KnownUnlisted) := by
+    (∃ m, e = .script m) := by
   cases htc : typecheck h S o p with
   | error e' =>
     have := run_of_typecheck_error (heap := heap) htc
@@ -502,6 +520,6 @@ theorem G17_errorWhitelist (h : Host) (S : Schema) (o : Opts) (heap : Heap) (p :
   | ok vars =>
     right
     have := run_errors_runtime h S o heap p kind hheap hhost hsig vars htc e hr
-    cases e <;> simp_all [Err.runtime]
+    cases e <;> simp_all [Err.runtime, KnownUnlisted]
 
 end Simpra

@@ -400,6 +400,17 @@ def assignTy (ts : TState) (tgt : Target) (tr : Ty) : Except Err BTy :=
   -- Ground truth: `D['a'] = 'x'` → ArgumentException ("Expression must be writeable")
   | .other t => if convVar tr t then argEx else ioe
 
+/-- A local variable (C# `IsLocalVariable`): a name declared with `let`. Any other list (a model
+property, a member chain, an index, a function result) is read as a copy. -/
+def Expr.isLocalVar (vars : List (String × Ty)) : Expr → Bool
+  | .var x => (vars.lookup x).isSome
+  | _ => false
+
+/-- A list target that is not a local variable: an in-place write would change only a copy
+(finding F10, fixed: such writes are rejected at compile time). -/
+def modelListWrite (x : String) : Err :=
+  .compile s!"'{x}' is a list of the model (or of a host object); changing it in place would be lost"
+
 mutual
 /-- Statement types (`BTy`) and the compile-time state after the statement. -/
 def tcStmt (h : Host) (S : Schema) : Stmt → TState → Except Err (BTy × TState)
@@ -474,15 +485,76 @@ def tcOpt (h : Host) (S : Schema) : Option (List Stmt) → TState → Except Err
 termination_by structural o => o
 end
 
+mutual
+/-- A `$mutable on` anywhere in the statement, nested blocks included. -/
+def Stmt.hasMutOn : Stmt → Bool
+  | .directive .mutable on => on
+  | .ifElse arms els => Stmt.hasMutOnArms arms || Stmt.hasMutOnOpt els
+  | _ => false
+def Stmt.hasMutOnList : List Stmt → Bool
+  | [] => false
+  | s :: ss => s.hasMutOn || Stmt.hasMutOnList ss
+def Stmt.hasMutOnArms : List (Expr × List Stmt) → Bool
+  | [] => false
+  | (_, b) :: rest => Stmt.hasMutOnList b || Stmt.hasMutOnArms rest
+def Stmt.hasMutOnOpt : Option (List Stmt) → Bool
+  | none => false
+  | some b => Stmt.hasMutOnList b
+end
+
+/-- `e` has a list type under `vars`. -/
+def isListTyped (h : Host) (S : Schema) (vars : List (String × Ty)) (e : Expr) : Bool :=
+  match tcExpr h S vars e with
+  | .ok (.list _) => true
+  | _ => false
+
+mutual
+/-- An in-place write to a list that is not a local variable: `b[i] = v` or `b += v`/`b -= v`
+(finding F10), anywhere in the statement. -/
+def Stmt.badListWrite (h : Host) (S : Schema) (vars : List (String × Ty)) : Stmt → Bool
+  | .assign (.index b _) _ => !b.isLocalVar vars && isListTyped h S vars b
+  | .compound lhs _ _ => !lhs.isLocalVar vars && isListTyped h S vars lhs
+  | .ifElse arms els => Stmt.badListWriteArms h S vars arms || Stmt.badListWriteOpt h S vars els
+  | _ => false
+def Stmt.badListWriteList (h : Host) (S : Schema) (vars : List (String × Ty)) : List Stmt → Bool
+  | [] => false
+  | s :: ss => s.badListWrite h S vars || Stmt.badListWriteList h S vars ss
+def Stmt.badListWriteArms (h : Host) (S : Schema) (vars : List (String × Ty)) :
+    List (Expr × List Stmt) → Bool
+  | [] => false
+  | (_, b) :: rest => Stmt.badListWriteList h S vars b || Stmt.badListWriteArms h S vars rest
+def Stmt.badListWriteOpt (h : Host) (S : Schema) (vars : List (String × Ty)) : Option (List Stmt) → Bool
+  | none => false
+  | some b => Stmt.badListWriteList h S vars b
+end
+
+/-- A `$mutable on` inside a nested block (an `if`/`else` branch) of a top-level statement. -/
+def Stmt.nestedMutOn : Stmt → Bool
+  | .ifElse arms els => Stmt.hasMutOnArms arms || Stmt.hasMutOnOpt els
+  | _ => false
+
 /-- The compile-time pass with static types. On success, returns the declared variables with
-their types (newest first). -/
+their types (newest first).
+
+`$mutable on` is allowed only at the top level (finding F6, fixed: C# `VisitDirective` rejects it
+inside a block, because it takes effect at compile time and so would enable writes even in a
+branch that never runs). When mutability cannot be enabled at all (`Immutable`), the directive is
+rejected by `tcStmt` instead, with C#'s "Cannot enable mutable state" error (G3). UNVERIFIED
+order: C# reports the nested directive at its position, so a compile error earlier in the text
+would be reported first; the model checks the nesting first. Both are `Err.compile`. -/
 def typecheck (h : Host) (S : Schema) (o : Opts) : Program → Except Err (List (String × Ty))
   | .expr e => do
     let _ ← tcExpr h S [] e
     pure []
   | .block ss => do
     let ao := ActiveOpts.ofOpts o
+    if ao.canEnableMutable && ss.any Stmt.nestedMutOn then
+      throw (.compile "The '$mutable on' directive is allowed only at the top level of a script, not inside a block")
     let (_, ts) ← tcBlock h S ss ⟨ao.isMutable, ao.canEnableMutable, []⟩
+    -- F10: checked once the block typechecks. The final variables decide "local": a name cannot be
+    -- redeclared or shadow a model property, and using it before its `let` already failed. UNVERIFIED
+    -- order: C# reports the write at its statement, before later compile errors.
+    if Stmt.badListWriteList h S ts.vars ss then throw (modelListWrite "list")
     pure ts.vars
 
 /-! ### Conformance (assumed by the soundness theorems of Task 4b) -/
@@ -540,13 +612,13 @@ def Heap.conforms (S : Schema) (hp : Heap) : Prop :=
 * results have the declared result type, and their list reference is not fresh;
 * a host function fails only with `hostThrew` (any other C# exception is wrapped or out of
   scope);
-* the regex fails only with `regexTimeout` or the run-time `RegexParseException` of an
-  invalid pattern (controller run: `'abc' matches '['`). -/
+* the regex fails only with `regexTimeout` or a run-time `SimpraException` (`script`) for an
+  invalid pattern (`'abc' matches '['`; F21 fixed: it was `RegexParseException`). -/
 def Host.fnConforms (h : Host) (kind : ObjId → Option Ty) (lists : Ref → List Value) (next : Ref) : Prop :=
   (∀ f tys t args v, h.fnSig f tys = some t → h.fn f args = .ok v → t.admits kind lists v) ∧
   (∀ f args v, h.fn f args = .ok v → v.refBelow next) ∧
   (∀ f args e, h.fn f args = .error e → ∃ n, e = .hostThrew n) ∧
-  (∀ s p ic e, h.regex s p ic = .error e → e = .regexTimeout ∨ e = .unlisted "RegexParseException")
+  (∀ s p ic e, h.regex s p ic = .error e → e = .regexTimeout ∨ ∃ m, e = .script m)
 
 theorem Host.sample_fnConforms (kind : ObjId → Option Ty) (lists : Ref → List Value) (next : Ref) :
     Host.sample.fnConforms kind lists next := by

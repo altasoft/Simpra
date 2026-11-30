@@ -12,8 +12,8 @@ evaluate anything itself. Wherever the evaluator runs a sub-evaluation and conti
 result state, `measE` calls the real `evalExpr`/`evalArms`/`execStmt`/`execArms` from
 `Simpra.Eval` to obtain that state, and branches exactly where the evaluator branches:
 * `and`/`or` short-circuit (`toBool`);
-* a chained comparison stops after a false first comparison (`chainCmp`), and otherwise
-  evaluates `e` a second time;
+* a chained comparison stops after its first comparison when that decides it (false for `and`,
+  true for `or`), and otherwise evaluates the right bound (the operand `e` is evaluated once);
 * `when` and `if` pick an arm by `toBool`;
 * a block stops at `return`;
 * everything stops at the first error (`thenN` gives 0 after an error).
@@ -50,13 +50,12 @@ def measE : Expr → State → Nat
   | .hasValue e, st | .unary _ e, st | .percent e, st => 1 + measE e st
   | .binary _ l r, st | .cmp _ l r, st =>
     1 + comb (measE l st) (thenN (evalExpr h l st) fun _ st1 => measE r st1)
-  | .chained e lo a _ _ b, st =>
+  | .chained e lo a conj _ b, st =>
     1 + comb (measE e st) (thenN (evalExpr h e st) fun m st1 =>
       comb (measE a st1) (thenN (evalExpr h a st1) fun av st2 =>
         match chainCmp lo m av with
-        | .ok true =>
-          comb (measE e st2) (thenN (evalExpr h e st2) fun _ st3 => measE b st3)
-        | _ => 0))
+        | .ok first => if first = (conj == .or) then 0 else measE b st2
+        | .error _ => 0))
   | .and l r, st =>
     1 + comb (measE l st) (thenN (evalExpr h l st) fun lv st1 =>
       match toBool lv with
@@ -177,7 +176,10 @@ def runSteps (h : Host) (S : Schema) (o : Opts) (heap : Heap) (p : Program) : Na
 def runDepth (h : Host) (S : Schema) (o : Opts) (heap : Heap) (p : Program) : Nat :=
   measRun h Nat.max S o heap p
 
-/-! ### Static cost: `size` with the duplicated operand of a chained comparison counted twice -/
+/-! ### Static cost
+
+Equal to `size` (`Expr.cost_eq_size`). It used to count the left operand of a chained comparison
+twice, when the evaluator evaluated it twice (finding F5, fixed). -/
 
 mutual
 def Expr.cost : Expr → Nat
@@ -188,7 +190,7 @@ def Expr.cost : Expr → Nat
   | .index e i => 1 + e.cost + i.cost
   | .hasValue e | .unary _ e | .percent e => 1 + e.cost
   | .binary _ l r | .cmp _ l r | .and l r | .or l r => 1 + l.cost + r.cost
-  | .chained e _ a _ _ b => 1 + 2 * e.cost + a.cost + b.cost
+  | .chained e _ a _ _ b => 1 + e.cost + a.cost + b.cost
   | .when arms els => 1 + Expr.costArms arms + els.cost
 def Expr.costList : List Expr → Nat
   | [] => 0
@@ -293,8 +295,8 @@ def depth (p : Program) : Nat := runDepth Host.sample Schema.sample opts Heap.sa
 #guard steps (.expr (.and (.bool true) (.cmp .lt (.num 1) (.num 2)))) = 5
 -- `(1 // 0) + 2`: evaluation stops at the division by zero, `2` is never evaluated.
 #guard steps (.expr (.binary .add (.binary .idiv (.num 1) (.num 0)) (.num 2))) = 4
--- `Amount < 100 and > 10` (chained, both comparisons hold): `Amount` is evaluated twice.
-#guard steps (.expr (.chained (.var "Amount") .lt (.num 100) .and .gt (.num 10))) = 5
+-- `Amount < 100 and > 10` (chained, both comparisons hold): `Amount` is evaluated once.
+#guard steps (.expr (.chained (.var "Amount") .lt (.num 100) .and .gt (.num 10))) = 4
 -- `Amount < 10 and > 1`: the first comparison fails, so `Amount` is evaluated once.
 #guard steps (.expr (.chained (.var "Amount") .lt (.num 10) .and .gt (.num 1))) = 3
 -- `let x = 1; return x; let y = 2`: the block stops at `return` (two statement frames, two

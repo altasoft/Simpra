@@ -304,14 +304,13 @@ theorem evalExpr_sound (c : Ctx) (hc : CtxOk c) : ∀ (e : Expr) (st : State) (l
       refine Sound.bind (chainCmp_sound (op := lo) hs.1 (hv1.mono he2) hv2) fun bo _ => ?_
       split
       · exact (EP.here h2 (by simp [VT])).weaken (he1.trans he2) (henv2.trans henv1) (hopt2.trans hopt1)
-      · refine Sound.bind (evalExpr_sound c hc e st2 lt2 te h2 hte) ?_
-        rintro ⟨m2, st3⟩ ⟨lt3, he3, h3, hv3, henv3, hopt3⟩
-        refine Sound.bind (evalExpr_sound c hc b st3 lt3 tb h3 htb) ?_
-        rintro ⟨bv, st4⟩ ⟨lt4, he4, h4, hv4, henv4, hopt4⟩
-        refine Sound.bind (chainCmp_sound (op := ro) hs.2 (hv3.mono he4) hv4) fun bo' _ => ?_
-        exact (EP.here h4 (by simp [VT])).weaken (he1.trans (he2.trans (he3.trans he4)))
-          (henv4.trans (henv3.trans (henv2.trans henv1)))
-          (hopt4.trans (hopt3.trans (hopt2.trans hopt1)))
+      · -- The operand `m` is reused (evaluated once, finding F5 fixed).
+        refine Sound.bind (evalExpr_sound c hc b st2 lt2 tb h2 htb) ?_
+        rintro ⟨bv, st3⟩ ⟨lt3, he3, h3, hv3, henv3, hopt3⟩
+        refine Sound.bind (chainCmp_sound (op := ro) hs.2 (hv1.mono (he2.trans he3)) hv3) fun bo' _ => ?_
+        exact (EP.here h3 (by simp [VT])).weaken (he1.trans (he2.trans he3))
+          (henv3.trans (henv2.trans henv1))
+          (hopt3.trans (hopt2.trans hopt1))
     · simp [ioe] at hch
   | .cmp op l r, st, lt, t, h, htc => by
     simp only [tcExpr] at htc

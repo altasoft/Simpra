@@ -142,7 +142,7 @@ theorem execAssign_sound {c : Ctx} (hc : CtxOk c) {lt st} (h : Inv c lt st) {ts 
             refine Sound.bind (evalExpr_sound c hc rhs st1 lt1 tr h1 htr') ?_
             rintro ⟨v, st2⟩ ⟨lt2, he2, h2, hv2, henv2, hopt2⟩
             rcases ov with _ | _ | _ | _ | _ | (_ | o) <;> (try (revert hv1; simp [VT]; done))
-            · exact (Sound.unl (by simp [KnownUnlisted]))
+            · exact (Sound.err (by simp [Err.runtime]))
             · simp only [VT] at hv1
               exact (writeProp_ok h2 hv1 hp hv2 hcv).mono
                 (fun st' ⟨h3, _, hopt3⟩ => ⟨lt2, he1.trans he2, h3, hopt3.trans (hopt2.trans hopt1)⟩)
@@ -183,7 +183,7 @@ theorem execAssign_sound {c : Ctx} (hc : CtxOk c) {lt st} (h : Inv c lt st) {ts 
           rw [allSame_of_vt hvt hel]
           simp only [Bool.not_true, Bool.false_eq_true, if_false]
           rcases rf with _ | r
-          · exact Sound.unl (by simp [KnownUnlisted])
+          · exact Sound.err (by simp [Err.runtime])
           · simp only []
             split
             · simp only [VT] at hlv
@@ -193,7 +193,7 @@ theorem execAssign_sound {c : Ctx} (hc : CtxOk c) {lt st} (h : Inv c lt st) {ts 
                 · exact hel x hx
                 · exact hvt
               · simp only [State.writeList_opts]; exact hopt3.trans (hopt2.trans hopt1)
-            · exact Sound.unl (by simp [KnownUnlisted])
+            · exact Sound.err (by simp [Err.runtime])
         · simp [ioe] at has
       · simp [ioe] at hix
     · cases htg
@@ -222,7 +222,10 @@ def compoundCore (L : Option String) (op : AddSub) (lv rv : Value) (st : State) 
     pure (store (.num (some q)) st)
   -- Types/SimpraString.cs:63-64 (no SubtractAndAssign)
   | .str a, .str b =>
-    if op == .add then pure (store (.str (some (strD a ++ strD b))) st) else typeErr "SubtractAndAssign"
+    if op == .add then do
+      checkSize ((strD a).length + (strD b).length)
+      pure (store (.str (some (strD a ++ strD b))) st)
+    else typeErr "SubtractAndAssign"
   -- Types/SimpraBool.cs:68-69: += is AND, -= is OR
   | .bool a, .bool b =>
     pure (store (.bool (some (if op == .add then boolD a && boolD b else boolD a || boolD b))) st)
@@ -239,8 +242,8 @@ def compoundCore (L : Option String) (op : AddSub) (lv rv : Value) (st : State) 
         if op == .add then xs ++ other else xs.filter (fun e => !containsEq other e)
       | _ => if op == .add then xs ++ [x] else removeFirst x xs
     match x with
-    | .list _ => .ok (st.writeList r ys)
-    | _ => if allSame x xs then .ok (st.writeList r ys) else typeErr "AddAndAssign element type"
+    | .list _ => do checkSize ys.length; .ok (st.writeList r ys)
+    | _ => if allSame x xs then do checkSize ys.length; .ok (st.writeList r ys) else typeErr "AddAndAssign element type"
   -- Missing list: `SimpraList(null)` still owns an empty `List<T>` (Types/SimpraList.cs:15),
   -- which `AddAndAssign` fills (controller run: `let l = NullList; l += 4; return length(l)` → 1).
   -- Model boundary: the result is a present list here; C# keeps HasValue = false.
@@ -326,6 +329,7 @@ macro "sp_step" : tactic => `(tactic| first
   | ((with_reducible apply Sound.pure'); (with_reducible apply SP0.bind (by assumption) (by assumption)); trivial)
   | ((with_reducible apply Sound.pure'); (with_reducible apply SP0.allocModel (by assumption)))
   | ((with_reducible apply Sound.err); simp [Err.runtime, KnownUnlisted]; done)
+  | (simp only [Except.error_bind']; (with_reducible apply Sound.err); simp [Err.runtime, KnownUnlisted]; done)
   | ((with_reducible apply Sound.split) <;> intro)
   | ((with_reducible apply Sound.split_bind) <;> intro)
   | ((with_reducible apply Sound.ok_bind); try dsimp only)
@@ -355,7 +359,7 @@ theorem compoundCore_sound {c : Ctx} {lt st L op tl tr lv rv} (h : Inv c lt st)
   all_goals (try have hz := hL z rfl)
   all_goals (try cases op)
   all_goals (try (revert hsig; simp; done))
-  all_goals simp [checkTicks_eq, Dec.checked, map_ite']
+  all_goals simp [checkTicks_eq, checkSize_eq, Dec.checked, map_ite']
   all_goals (try simp only [allSame_of_vt hr (lists_vt h hl), if_true])
   all_goals repeat' sp_step
 

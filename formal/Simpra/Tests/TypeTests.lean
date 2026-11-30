@@ -317,26 +317,26 @@ def listOut (r : Res) : Option (List Value) :=
 #guard retVal (goD [.ifElse [(.bool false, [.letDecl "s" (.str "a")])] none,
   .ret (.binary .is (.var "s") (.var "s"))]) == some (bool true)
 
--- ── Run-time exception kinds (controller runs) ──
-def unl (e : String) : Option Err := some (.unlisted e)
--- `let a = [1]; let b = a / a; return 1` → run-time InvalidOperationException; unreached → 1
+-- ── Run-time errors (controller runs; F15–F21 fixed: they were raw .NET exceptions) ──
+def scr (m : String) : Option Err := some (.script m)
+-- `let a = [1]; let b = a / a; return 1` → run-time SimpraException; unreached → 1
 #guard errOf (goI [.letDecl "a" (.list [.num 1]), .letDecl "b" (.binary .div (.var "a") (.var "a")), .ret (.num 1)])
-  == unl "InvalidOperationException"
+  == scr "Lists cannot be divided"
 #guard retVal (goI [.ifElse [(.bool false, [.letDecl "a" (.list [.num 1]),
   .letDecl "b" (.binary .div (.var "a") (.var "a"))])] none, .ret (.num 1)]) == some (num 1)
 #guard noTypeErr (goI [.ret (.binary .div (.var "Values") (.var "Values"))])
-#guard errOf (goI [.ret (.binary .div (.var "Values") (.var "Values"))]) == unl "InvalidOperationException"
--- round(1.5, 100), round(1.5, -1) → ArgumentOutOfRangeException
-#guard errOf (goE (.call "round" [.num (Dec.ofFrac 3 2), .num 100])) == unl "ArgumentOutOfRangeException"
-#guard errOf (goE (.call "round" [.num (Dec.ofFrac 3 2), .unary .neg (.num 1)])) == unl "ArgumentOutOfRangeException"
--- number('abc'), date('x') → FormatException
-#guard errOf (goE (.call "number" [.str "abc"])) == unl "FormatException"
-#guard errOf (goE (.call "date" [.str "x"])) == unl "FormatException"
--- D[NullStr] → ArgumentNullException
-#guard errOf (goE (.index (.var "D") (.var "NullStr"))) == unl "ArgumentNullException"
--- 'abc' matches '[' → RegexParseException (the host regex reports it); null operand → False
-def rxHost : Host := { noFns with regex := fun _ p _ => if p = "[" then .error (.unlisted "RegexParseException") else .ok true }
-#guard errOf (run rxHost tSchema immut tHeap (.expr (.binary .matches (.str "abc") (.str "[")))) == unl "RegexParseException"
+#guard errOf (goI [.ret (.binary .div (.var "Values") (.var "Values"))]) == scr "Lists cannot be divided"
+-- round(1.5, 100), round(1.5, -1) → SimpraException
+#guard errOf (goE (.call "round" [.num (Dec.ofFrac 3 2), .num 100])) == scr "round: the number of decimal places must be between 0 and 28"
+#guard errOf (goE (.call "round" [.num (Dec.ofFrac 3 2), .unary .neg (.num 1)])) == scr "round: the number of decimal places must be between 0 and 28"
+-- number('abc'), date('x') → missing value
+#guard retVal (goE (.call "number" [.str "abc"])) == some (.num none)
+#guard retVal (goE (.call "date" [.str "x"])) == some (.date none)
+-- D[NullStr] → missing value
+#guard errOf (goE (.index (.var "D") (.var "NullStr"))) == none
+-- 'abc' matches '[' → SimpraException (the host regex reports it); null operand → False
+def rxHost : Host := { noFns with regex := fun _ p _ => if p = "[" then .error (.script "invalid pattern") else .ok true }
+#guard errOf (run rxHost tSchema immut tHeap (.expr (.binary .matches (.str "abc") (.str "[")))) == scr "invalid pattern"
 #guard retVal (run rxHost tSchema immut tHeap (.expr (.binary .matches (.var "NullStr") (.str "a")))) == some (bool false)
 #guard retVal (run rxHost tSchema immut tHeap (.expr (.binary .matches (.str "a") (.var "NullStr")))) == some (bool false)
 #guard retVal (goE (.binary .like (.var "NullStr") (.str "%"))) == some (bool false)

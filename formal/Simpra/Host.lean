@@ -36,14 +36,12 @@ structure Heap where
 authoritative for reads and writes. A host callback that mutates the model would fall under
 the trusted assumption H1. -/
 structure Host where
-  /-- Every callable non-built-in name. C# resolves `f(args)` on the **model type first**
-  (`CallFunction`, tools.cs:198), then on the external functions object (`TFunctions`). So the
-  callable set includes the model type's public instance and static methods, its inherited
-  `System.Object` members (`GetType`, `ToString`, `Equals`, `GetHashCode`) and its property
-  accessors (`get_Amount`), besides the external functions. `GetType()` returns a reflection
-  `Type` whose properties can be read in a member chain (`GetType().Assembly.Location`); such
-  results are host results, trusted under H1 (`G1_capability`). Confirmed by
-  `CapabilityTests.Finding_G1_ModelObjectMethodsAreCallable`. -/
+  /-- Every callable non-built-in name. C# resolves `f(args)` on the external functions object
+  (`TFunctions`), with the model type's public methods first. `System.Object`
+  members (`GetType`, `ToString`, `Equals`, `GetHashCode`), property accessors (`get_Amount`) and
+  functions returning a reflection type are never callable (findings F7, F8, F13, fixed: they were,
+  and `GetType().Assembly.Location` read the host's file path). Results are host results, trusted
+  under H1 (`G1_capability`). C#: `CapabilityTests.Guarantee_G1_ModelObjectMethods_AreNotCallable`. -/
   fn : String → List Value → Except Err Value
   /-- `regex input pattern ignoreCase`; a timeout is `.error .regexTimeout`. -/
   regex : String → String → Bool → Except Err Bool

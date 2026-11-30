@@ -114,9 +114,8 @@ theorem run_errors_runtime (h : Host) (S : Schema) (o : Opts) (heap : Heap) (p :
   simp only [Except.ok_bind']
   cases p with
   | block ss =>
-    simp only [typecheck] at htc
-    obtain ⟨⟨b, ts⟩, hb, htc⟩ := bind_ok htc
-    cases htc
+    obtain ⟨b, ts, hb, htc⟩ := typecheck_block_ok htc
+    subst htc
     have ha : Agree ⟨(ActiveOpts.ofOpts o).isMutable, (ActiveOpts.ofOpts o).canEnableMutable, []⟩
         { env := ts.vars.map (fun (x, t) => (x, t.missing)), heap, opts := ActiveOpts.ofOpts o,
           trace := [], schema := S, tys := ts.vars } := ⟨rfl, rfl⟩

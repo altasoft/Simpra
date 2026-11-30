@@ -70,14 +70,10 @@ def copyProg : List Stmt :=
   [.letDecl "l" (.var "Values"), .compound (.var "l") .add (.num 4), .ret (.call "length" [.var "Values"])]
 #guard retVal (goB immut copyProg) == some (num 3)
 #guard modelUntouched (goB immut copyProg)
--- Values[1] = 9 → no exception, model unchanged (the write hits a copy)
-#guard modelUntouched (goB immut [.assign (.index (.var "Values") (.num 1)) (.num 9)])
-#guard retVal (goB immut [.assign (.index (.var "Values") (.num 1)) (.num 9), .ret (.index (.var "Values") (.num 1))])
-  == some (num 1)
--- Values += 4 → no exception, model unchanged
-#guard modelUntouched (goB immut [.compound (.var "Values") .add (.num 4)])
-#guard retVal (goB immut [.compound (.var "Values") .add (.num 4), .ret (.call "length" [.var "Values"])])
-  == some (num 3)
+-- Values[1] = 9 and Values += 4 → rejected at compile time (F10 fixed: the write hit a copy and
+-- was lost; the script then read back 1 and 3)
+#guard isCompile (goB immut [.assign (.index (.var "Values") (.num 1)) (.num 9), .ret (.index (.var "Values") (.num 1))])
+#guard isCompile (goB immut [.compound (.var "Values") .add (.num 4), .ret (.call "length" [.var "Values"])])
 -- local lists alias: let x = [1]; let y = x; y += 2; return length(x) → 2
 #guard retVal (goB immut [.letDecl "x" (nums [1]), .letDecl "y" (.var "x"), .compound (.var "y") .add (.num 2),
   .ret (.call "length" [.var "x"])]) == some (num 2)
@@ -127,15 +123,18 @@ def goN (ss : List Stmt) : Res := run Host.sample nestSchema immut nestHeap (.bl
 -- compile-time check ignores control flow: unreachable write after return still rejected
 #guard isCompile (goB immut [.ret (.num 1), .assign (.var "Amount") (.num 2)])
 #guard isCompile (goB immut [.ifElse [(.bool false, [.assign (.var "Amount") (.num 2)])] none])
--- $mutable on in an untaken branch still flips the compile-time flag (textual order)
-#guard retVal (goB defImmut [.ifElse [(.bool false, [.directive .mutable true])] none,
-  .assign (.var "Amount") (.num 3), .ret (.var "Amount")]) == some (num 3)
+-- $mutable on inside a branch is rejected (finding F6, fixed: it used to flip the compile-time
+-- flag even in an untaken branch, so the write below succeeded and returned 3)
+#guard isCompile (goB defImmut [.ifElse [(.bool false, [.directive .mutable true])] none,
+  .assign (.var "Amount") (.num 3), .ret (.var "Amount")])
 -- C# visits: then-block, else-block, then `else if` arms (reverse) — cs:379-411
 #guard isCompile (goB defImmut [.ifElse [(.bool true, [.assign (.var "Amount") (.num 1)])]
   (some [.directive .mutable true])])
-#guard retVal (goB defImmut [.ifElse [(.bool false, [.ret (.num 0)]),
+-- (before F6 was fixed, `$mutable on` in the else-block, visited before the `else if` arm,
+-- let the arm's write compile and return 4; now the nested directive is rejected)
+#guard isCompile (goB defImmut [.ifElse [(.bool false, [.ret (.num 0)]),
   (.bool true, [.assign (.var "Amount") (.num 4), .ret (.var "Amount")])]
-  (some [.directive .mutable true])]) == some (num 4)
+  (some [.directive .mutable true])])
 -- index assignment is not checked (assign.cs:11), but it writes a local list in place
 #guard retVal (goB immut [.letDecl "l" (nums [1, 2]), .assign (.index (.var "l") (.num 1)) (.num 9),
   .ret (.index (.var "l") (.num 1))]) == some (num 9)
@@ -184,9 +183,10 @@ def goN (ss : List Stmt) : Res := run Host.sample nestSchema immut nestHeap (.bl
 #guard (traceOf (goE (.binary .matches (.str "a") (.str "a")))).contains .regexCall
 #guard retVal (goE (.binary .min (.num 3) (.num 2))) == some (num 2)
 #guard retVal (goE (.cmp .lt (.num 1) (.num 2))) == some (bool true)
--- chained: 5 > 1 and < 10 (connective ignored, always AND — binary.cs HandleChainedComparison)
+-- chained: 5 > 1 and < 10; `or` is a disjunction (binary.cs HandleChainedComparison, F27 fixed)
 #guard retVal (goE (.chained (.num 5) .gt (.num 1) .and .lt (.num 10))) == some (bool true)
-#guard retVal (goE (.chained (.num 5) .gt (.num 1) .or .lt (.num 3))) == some (bool false)
+#guard retVal (goE (.chained (.num 5) .gt (.num 1) .or .lt (.num 3))) == some (bool true)
+#guard retVal (goE (.chained (.num 5) .lt (.num 1) .or .gt (.num 9))) == some (bool false)
 #guard retVal (goE (.and (.bool true) (.unary .not (.bool false)))) == some (bool true)
 #guard retVal (goE (.unary .neg (.num 4))) == some (.num (some (Dec.ofInt (-4))))
 #guard retVal (goE (.binary .add (.str "a") (.num 1))) == some (str "a1")
@@ -233,7 +233,7 @@ def goM (e : Expr) : Res := run Host.sample missingSchema immut missingHeap (.ex
 #guard retVal (goE (.call "substring" [.str "hello", .num 2, .num 3])) == some (str "ell")
 #guard retVal (goE (.call "substring" [.str "hello", .num 0, .num 99])) == some (str "hello")
 #guard retVal (goE (.call "number" [.str " 1,234.5 "])) == some (.num (some (Dec.ofFrac 2469 2)))
-#guard errOf (goE (.call "number" [.str "abc"])) == some (.unlisted "FormatException")
+#guard retVal (goE (.call "number" [.str "abc"])) == some (.num none) -- F19 fixed: missing value
 #guard retVal (goE (.call "string" [.num (Dec.ofFrac 3 2)])) == some (str "1.5")
 #guard retVal (goE (.call "string" [.bool true])) == some (str "True")
 -- unknown function goes to the host; Host.sample throws
@@ -242,7 +242,9 @@ def goM (e : Expr) : Res := run Host.sample missingSchema immut missingHeap (.ex
 -- ── Findings / compile-time rejects ──
 #guard errOf (goE (.list [])) == some (.reject "InvalidOperationException")
 #guard isCompile (goE (.index (.str "abc") (.num 1)))
-#guard errOf (goB immut [.assign (.index (.var "Values") (.num 9)) (.num 1)]) == some (.unlisted "ArgumentOutOfRangeException")
+#guard isCompile (goB immut [.assign (.index (.var "Values") (.num 9)) (.num 1)]) -- a model list: F10
+#guard errOf (goB immut [.letDecl "l" (.var "Values"), .assign (.index (.var "l") (.num 9)) (.num 1)])
+  == some (.script "List index is outside the list")
 
 -- ── Cross-check against the C# test corpus (tests/AltaSoft.Simpra.tests/*.cs) ──
 /-- A TestModel-like heap: root 0 has Ccy, NullableAmount (null), Values (list 0), CustomerId,
@@ -339,11 +341,11 @@ def dateE (s : String) : Expr := .call "date" [.str s]
 -- OperatorTests.cs:522-551 (+5, %, percent within arithmetic)
 #guard retVal (tmE (.unary .pos (.num 5))) == some (num 5)
 #guard retVal (tmE (.binary .mul amountE (.percent (.num 5))) 200) == some (num 10)
--- OperatorTests.cs:553-583 (chained comparison; `or` still combines with AND)
+-- OperatorTests.cs:553-585 (chained comparison; `or` is a disjunction, F27 fixed)
 #guard [(150, true), (1000, false), (50, false), (100, false), (101, true)].all
   fun (a, e) => retVal (tmE (.chained amountE .gt (.num 100) .and .lt (.num 1000)) a) == some (bool e)
-#guard [(150, true), (1000, false), (50, false)].all
-  fun (a, e) => retVal (tmE (.chained amountE .gt (.num 100) .or .lt (.num 1000)) a) == some (bool e)
+#guard [(50, true), (100, false), (150, false), (1000, false), (2000, true)].all
+  fun (a, e) => retVal (tmE (.chained amountE .lt (.num 100) .or .gt (.num 1000)) a) == some (bool e)
 -- OperatorTests.cs:586-640 (any/all in)
 #guard retVal (tmE (.binary .anyIn (nums [1, 2, 3]) (nums [5, 6, 3]))) == some (bool true)
 #guard retVal (tmE (.binary .anyIn (nums [1, 2, 3]) (nums [5, 6, 7]))) == some (bool false)
@@ -356,7 +358,7 @@ def dateE (s : String) : Expr := .call "date" [.str s]
 #guard listOut (tmE (.binary .mul (strs ["USD", "EUR", "GEL"]) (strs ["EUR", "GEL", "EUR"])))
   == some [str "EUR", str "GEL"]
 #guard errOf (tmE (.binary .div (strs ["USD", "EUR"]) (strs ["EUR"])))
-  == some (.unlisted "InvalidOperationException")
+  == some (.script "Lists cannot be divided")
 #guard retVal (tmE (.binary .mul (.str "ab") (.num 3))) == some (str "ababab")
 #guard listOut (tmE (.binary .div (.str "a,b,c") (.str ","))) == some [str "a", str "b", str "c"]
 

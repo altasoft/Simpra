@@ -9,15 +9,13 @@ says which of these effects can occur: host calls only to functions named in the
 and property reads and writes only on objects reachable from the model root (or from a host
 result, see `G1_capability`).
 
-What counts as a host function (`Host.fn`) is wider than the external functions object. C#
-resolves a call on the **model type first** (tools.cs:198), so every public instance or static
-method of the model is callable, including inherited `System.Object` members (`GetType`,
-`ToString`, `Equals`, `GetHashCode`) and property accessors (`get_Amount`); confirmed by
-`CapabilityTests.Finding_G1_ModelObjectMethodsAreCallable`. `GetType()` returns a reflection
-`Type` whose properties a script can read in a member chain (`GetType().Assembly.Location`).
-`Host.fn` abstracts all of these names, and the objects they return are host results, so G1
-covers them only under the trusted assumption H1 (the host, including the model's own methods
-and the reflection objects they expose, is trusted).
+What counts as a host function (`Host.fn`): the external functions object's methods, and the
+model type's own public methods. `System.Object` members (`GetType`,
+`ToString`, `Equals`, `GetHashCode`), property accessors (`get_Amount`) and reflection-typed members
+and results are never reachable (findings F7, F8, F13, fixed; before, `GetType().Assembly.Location`
+read the host's file path). `Host.fn` abstracts the callable names, and the objects they return are
+host results, so G1 covers them under the trusted assumption H1. C#:
+`CapabilityTests.Guarantee_G1_ModelObjectMethods_AreNotCallable`.
 
 **G2 (immutability).** Under `Immutable`, or `DefaultImmutable` with no `$mutable on` anywhere
 in the program text, a run writes no model property. On a conforming heap, under any mutability,
@@ -529,7 +527,7 @@ theorem appendScalar_cap {st : State} (hc : CI h heap0 F w ce0 st) {a : Value} {
   unfold appendScalar
   dsimp only
   split
-  · exact newList_cap hc (by gv_elems)
+  · exact Okp.bind_any fun _ => newList_cap hc (by gv_elems)
   · exact trivial
 
 theorem binOp_cap {st : State} (hc : CI h heap0 F w ce0 st) (op : BinOp) {l r : Value}
@@ -682,12 +680,11 @@ theorem evalExpr_cap : ∀ (e : Expr) (st : State), CI h heap0 F w ce0 st → FE
     refine Okp.bind_any fun c => ?_
     split
     · exact (EP'.here hc2 (by simp)).weaken (Nat.le_trans hle1 hle2)
-    · refine Okp.bind (evalExpr_cap e st2 hc2 fun g hg => hF g (by simp [Expr.callsFn, hg])) ?_
-      rintro ⟨m2, st3⟩ ⟨hc3, hle3, _⟩
-      refine Okp.bind (evalExpr_cap b st3 hc3 fun g hg => hF g (by simp [Expr.callsFn, hg])) ?_
-      rintro ⟨bv, st4⟩ ⟨hc4, hle4, _⟩
-      exact Okp.bind_any fun _ => (EP'.here hc4 (by simp)).weaken
-        (Nat.le_trans hle1 (Nat.le_trans hle2 (Nat.le_trans hle3 hle4)))
+    · -- The operand `m` is reused (evaluated once, finding F5 fixed).
+      refine Okp.bind (evalExpr_cap b st2 hc2 fun g hg => hF g (by simp [Expr.callsFn, hg])) ?_
+      rintro ⟨bv, st3⟩ ⟨hc3, hle3, _⟩
+      exact Okp.bind_any fun _ => (EP'.here hc3 (by simp)).weaken
+        (Nat.le_trans hle1 (Nat.le_trans hle2 hle3))
   | .cmp op l r, st, hc, hF => by
     simp only [evalExpr]
     refine Okp.bind (evalExpr_cap l st hc fun g hg => hF g (by simp [Expr.callsFn, hg])) ?_
@@ -1242,9 +1239,8 @@ theorem run_inv (h : Host) (S : Schema) (o : Opts) (heap : Heap) (p : Program)
     simp only [Except.ok_bind'] at hr
     cases p with
     | block ss =>
-      simp only [typecheck] at htc
-      obtain ⟨⟨b, ts⟩, hb, htc⟩ := bind_ok htc
-      cases htc
+      obtain ⟨b, ts, hb, htc⟩ := typecheck_block_ok htc
+      subst htc
       have ha : Agree ⟨(ActiveOpts.ofOpts o).isMutable, (ActiveOpts.ofOpts o).canEnableMutable, []⟩
           { env := ts.vars.map (fun (x, t) => (x, t.missing)), heap, opts := ActiveOpts.ofOpts o,
             trace := [], schema := S, tys := ts.vars } := ⟨rfl, rfl⟩
@@ -1400,27 +1396,47 @@ def aliasProg : Program := .block [
   .letDecl "a" (.list [.num 1]), .letDecl "b" (.var "a"),
   .compound (.var "b") .add (.num 2), .ret (.call "length" [.var "a"])]
 
-/-- `let l = Values; l += 4; Values += 4; Values[1] = 9; return length(Values)` (model
-writes enabled, so that `Values[1] = 9` is allowed). -/
-def modelCopyProg : Program := .block [
+/-- `let l = Values; l += 4; l[1] = 9; return length(Values)` (model writes enabled). -/
+def localCopyProg : Program := .block [
   .letDecl "l" (.var "Values"), .compound (.var "l") .add (.num 4),
-  .compound (.var "Values") .add (.num 4),
-  .assign (.index (.var "Values") (.num 1)) (.num 9),
+  .assign (.index (.var "l") (.num 1)) (.num 9),
   .ret (.call "length" [.var "Values"])]
+
+/-- `Values += 4; return length(Values)`. -/
+def modelAppendProg : Program := .block [.compound (.var "Values") .add (.num 4),
+  .ret (.call "length" [.var "Values"])]
+
+/-- `Values[1] = 9; return Values[1]`. -/
+def modelIndexProg : Program := .block [.assign (.index (.var "Values") (.num 1)) (.num 9),
+  .ret (.index (.var "Values") (.num 1))]
+
+/-- `DefaultMutable` options. -/
+def Opts.defMut : Opts := { caseSensitive := true, mutability := .defaultMutable }
 
 /-- **G2 example: aliasing is local.** Local lists alias each other: after `let b = a; b += 2`,
 `a` has two elements. The model's list (`Values`, list 0 of `Heap.sample`) is never aliased:
-`let l = Values; l += 4`, `Values += 4` and `Values[1] = 9` all act on copies, even with model
-writes enabled, and `Values` keeps its three elements. -/
+`let l = Values` takes a copy, and `l += 4`, `l[1] = 9` change only the copy, even with model
+writes enabled; `Values` keeps its three elements. -/
 theorem G2_localAliasing :
     retOf (run Host.sample Schema.sample Opts.defImm Heap.sample aliasProg) =
       some (some (.num (some 2))) ∧
     listAfter 0 (run Host.sample Schema.sample Opts.defImm Heap.sample aliasProg) =
       Heap.sample.lists 0 ∧
-    retOf (run Host.sample Schema.sample { caseSensitive := true, mutability := .defaultMutable }
-      Heap.sample modelCopyProg) = some (some (.num (some 3))) ∧
-    listAfter 0 (run Host.sample Schema.sample { caseSensitive := true, mutability := .defaultMutable }
-      Heap.sample modelCopyProg) = Heap.sample.lists 0 := by
+    retOf (run Host.sample Schema.sample Opts.defMut Heap.sample localCopyProg) =
+      some (some (.num (some 3))) ∧
+    listAfter 0 (run Host.sample Schema.sample Opts.defMut Heap.sample localCopyProg) =
+      Heap.sample.lists 0 := by
+  decide
+
+/-- **G2: an in-place write to a model list is rejected at compile time** (finding F10, fixed),
+under every mutability option. Before the fix, `Values += 4` and `Values[1] = 9` were accepted,
+went to a fresh copy and were lost (the former `G2_finding_modelListAppendDropped` and
+`G2_finding_modelListIndexWriteDropped`: the script read back 3 and 1). -/
+theorem G2_modelListWriteRejected :
+    errOf (run Host.sample Schema.sample Opts.defMut Heap.sample modelAppendProg) = some (modelListWrite "list") ∧
+    errOf (run Host.sample Schema.sample Opts.defMut Heap.sample modelIndexProg) = some (modelListWrite "list") ∧
+    errOf (run Host.sample Schema.sample Opts.defImm Heap.sample modelAppendProg) = some (modelListWrite "list") ∧
+    errOf (run Host.sample Schema.sample Opts.defImm Heap.sample modelIndexProg) = some (modelListWrite "list") := by
   decide
 
 /-- `$case_sensitive off; return 'a' is 'A'`. -/

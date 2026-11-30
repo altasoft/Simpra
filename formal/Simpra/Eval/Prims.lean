@@ -133,10 +133,21 @@ def dateD (v : Option Int) : Int := v.getD 0
 /-- `DateTime.MaxValue.Ticks`. -/
 def maxTicks : Int := 3155378975999999999
 
-/-- `DateTime.AddTicks` out of range throws `ArgumentOutOfRangeException` (unlisted). -/
+/-- `SimpraCompilerOptions.MaxValueSize` at its default: the largest string (characters) or list
+(elements) a script may build (findings F2, F3, fixed). The model fixes the default; C# lets the
+host configure it. -/
+def maxValueSize : Nat := 1048576
+
+/-- `ValueSizeLimit.Check`: a value of `n` characters or elements may be built. Checked before the
+value is built. -/
+def checkSize (n : Nat) : Except Err Unit :=
+  if n ≤ maxValueSize then .ok () else .error (.script "value size limit (SimpraCompilerOptions.MaxValueSize)")
+
+/-- `DateTime.AddTicks` out of range is reported as an `OverflowException` (`SimpraDate.AddTicks`;
+F18 fixed: it was `ArgumentOutOfRangeException`). -/
 def checkTicks (t : Int) : Except Err Int :=
   if 0 ≤ t && t ≤ maxTicks then .ok t
-  else .error (Err.unlisted "ArgumentOutOfRangeException")
+  else .error Err.overflow
 
 /-- `(int)decimal`: truncation toward zero, `OverflowException` outside Int32. -/
 def toInt32 (d : Dec) : Except Err Int :=
@@ -342,14 +353,12 @@ def substringImpl (s : String) (index count : Dec) : Except Err String := do
   let l : Int := s.length
   let i ← toInt32 index
   let n ← toInt32 count
-  let start0 := wrap32 (i - 1)
+  -- 64-bit arithmetic in C# (F17 fixed): `start + len` no longer wraps, so the result is clamped.
+  let start0 := i - 1
   let start := if start0 < 0 then 0 else start0
   let len0 := if n < 0 then 0 else n
   if start ≥ l || len0 = 0 then return ""
-  let len := if wrap32 (start + len0) ≥ l then l - start else len0
-  -- `start + len` wrapped negative above: `String.Substring` then throws.
-  if start + len > l then
-    throw (Err.unlisted "ArgumentOutOfRangeException")
+  let len := if start + len0 ≥ l then l - start else len0
   pure (String.ofList ((s.toList.drop start.toNat).take len.toNat))
 
 end Simpra

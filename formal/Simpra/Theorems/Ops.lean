@@ -71,8 +71,11 @@ theorem toInt32_eq (d : Dec) : toInt32 d =
   unfold toInt32; split <;> simp_all
 
 theorem checkTicks_eq (t : Int) : checkTicks t =
-    if 0 ≤ t ∧ t ≤ maxTicks then .ok t else .error (.unlisted "ArgumentOutOfRangeException") := by
+    if 0 ≤ t ∧ t ≤ maxTicks then .ok t else .error .overflow := by
   unfold checkTicks; split <;> simp_all
+
+theorem checkSize_eq (n : Nat) : checkSize n =
+    if n ≤ maxValueSize then .ok () else .error (.script "value size limit (SimpraCompilerOptions.MaxValueSize)") := rfl
 
 theorem Sound.ofRet {c lt st t v} (h : Inv c lt st) (hv : VT c.kind lt t v) :
     Sound (EP c lt st t) (Simpra.ret v st) := EP.here h hv
@@ -142,7 +145,7 @@ theorem binOp_arith (c : Ctx) {lt st tl tr t lv rv} (h : Inv c lt st) (op : BinO
   all_goals subst_vars
   all_goals rcases lv with (_ | x) | (_ | x) | (_ | x) | (_ | x) | ra | oa <;> (try (revert hl; simp [VT]; done))
   all_goals rcases rv with (_ | y) | (_ | y) | (_ | y) | (_ | y) | rb | ob <;> (try (revert hr; simp [VT]; done))
-  all_goals simp [binOp, Value.unify, Value.isUntyped, Value.isScalar, retBool, checkedNum_eq, checkTicks_eq, toInt32_eq, appendScalar, throw_eq]
+  all_goals simp [binOp, Value.unify, Value.isUntyped, Value.isScalar, retBool, checkedNum_eq, checkTicks_eq, toInt32_eq, appendScalar, throw_eq, checkSize_eq]
   all_goals repeat' sound_step
 
 
@@ -176,9 +179,9 @@ theorem binOp_matches (c : Ctx) (hc : CtxOk c) {lt st tl tr t lv rv} (h : Inv c 
   cases hrx : c.h.regex x y (!st.opts.caseSensitive) with
   | ok b => exact EP.here (h.emit _) trivial
   | error e =>
-    rcases hc.host.2.2.2 _ _ _ _ hrx with rfl | rfl
+    rcases hc.host.2.2.2 _ _ _ _ hrx with rfl | ⟨m, rfl⟩
     · exact trivial
-    · simp [Sound, Err.runtime, KnownUnlisted]
+    · simp [Sound, Err.runtime]
 
 theorem binOp_ok (c : Ctx) (hc : CtxOk c) {lt st op tl tr t lv rv} (h : Inv c lt st)
     (hb : binTy op tl tr = .ok t) (hl : VT c.kind lt tl lv) (hr : VT c.kind lt tr rv) :
@@ -315,7 +318,7 @@ theorem indexRead_sound {c lt st t ti te v iv miss} (h : Inv c lt st) (hi : inde
     rcases v with _ | _ | _ | _ | _ | (_ | o) <;> (try (revert hv; simp [VT]; done))
     · simp only [indexRead]; exact Sound.ofRet h hmiss
     · rcases iv with _ | (_ | k) | _ | _ | _ | _ <;> (try (revert hiv; simp [VT]; done))
-      · simp only [indexRead]; simp [Sound, Err.runtime, KnownUnlisted]
+      · simp only [indexRead]; exact Sound.ofRet h hmiss
       · simp only [indexRead]
         simp only [VT] at hv
         split
