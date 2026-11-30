@@ -45,8 +45,8 @@ The matching C# tests are in `tests/AltaSoft.Simpra.tests/Safety/`. Each runs th
 and `ExecuteAsync`. From the repository root:
 
 ```sh
-# confirmed findings (assert the current, unsafe behaviour)
-dotnet test tests/AltaSoft.Simpra.tests --filter "Category=SafetyFinding"
+# open findings (assert the safe behaviour, so they fail until fixed; none are open now)
+dotnet test tests/AltaSoft.Simpra.tests --filter "Category=SafetyOpenFinding"
 # guarantees that hold
 dotnet test tests/AltaSoft.Simpra.tests --filter "Category=SafetyGuarantee"
 # all safety tests, including the conformance corpus (which has no category)

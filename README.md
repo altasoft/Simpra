@@ -25,7 +25,65 @@ Or in your `.csproj` (see the NuGet badge above for the latest version):
 - **Mutability Control**: Toggle between immutable and mutable execution.
 - **String & List Operations**: Manipulate and aggregate data easily.
 - **Custom Functions**: Extend with user-defined or async functions.
-- **Safe Evaluation**: No loops, recursion, or external resource access. See [formal/GUARANTEES.md](formal/GUARANTEES.md) for what is proven and the known findings (including a process crash on deeply nested input and reflection reads through model-type methods such as `GetType()`).
+- **Safe Evaluation**: No loops, recursion, or external resource access. Scripts are untrusted input: a script cannot crash the host, run forever, exhaust memory, reach reflection or change the model unless you allow it. Formally verified with Lean 4, see [Safety and formal verification](#safety-and-formal-verification).
+
+## Safety and formal verification
+
+[![Lean model and proofs](https://img.shields.io/github/actions/workflow/status/altasoft/Simpra/lean.yml?branch=main&label=Lean%20proofs&style=for-the-badge)](https://github.com/altasoft/Simpra/actions/workflows/lean.yml)
+
+Simpra is meant to run rules written by people you do not fully trust. Its safety is checked in two ways:
+
+- **Machine-checked proofs.** A model of the language, written in the [Lean 4](https://lean-lang.org) proof assistant ([`formal/`](https://github.com/altasoft/Simpra/tree/main/formal)), mirrors the C# evaluator and type checker. The guarantees below are theorems about **every** script, not a sample of scripts. Lean checks each proof mechanically; there is no `sorry` (unproven step) in the model, and CI fails if one appears.
+- **Tests against the real library.** Each guarantee has tests in [`tests/AltaSoft.Simpra.tests/Safety/`](https://github.com/altasoft/Simpra/tree/main/tests/AltaSoft.Simpra.tests/Safety), run through both `Execute` and `ExecuteAsync`. A shared corpus of 61 scripts with expected results is run by the Lean model and by both C# paths, and all three must agree, so the model cannot quietly drift from the library.
+
+### What is guaranteed
+
+The **Status** column says how each guarantee is established:
+
+- **Proven:** a Lean theorem, with no hypotheses beyond the trusted assumptions listed below.
+- **Proven, with conditions:** a Lean theorem whose conditions are given in the table.
+- **Holds:** confirmed by C# tests. These guarantees concern the parser or the .NET runtime, which the model does not cover.
+
+| | Guarantee: for every script… | Status | Lean proof | C# tests |
+|---|---|---|---|---|
+| G1 | It can reach only model properties, your functions object and the built-in functions. No files, network, processes, reflection or `GetType()` | Proven, with conditions (objects your functions return are trusted) | `G1_capability` | `CapabilityTests` |
+| G2 | Under `Immutable`, the model is unchanged after the run | Proven for object properties. For lists, proven when the model's data matches its declared types (which C# ensures) | `G2_noModelWrites`, `G2_immutable`, `G2_modelListWriteRejected` | `ImmutabilityTests` |
+| G3 | Under `Immutable`, `$mutable on` is rejected at compile time, even in a branch that never runs | Proven (at the top level and in the then-block of a top-level `if`) | `G3_mutableRejected`, `G3_mutableRejected_deadBranch` | `ImmutabilityTests` |
+| G4 | It finishes. Each regex match stops after `RegexTimeout` | Proven | `G4_terminates` | `ResourceTests` |
+| G5 | The number of evaluation steps is at most the script size: no exponential blow-up (a chained comparison such as `F() < 5 and > 0` evaluates `F()` once) | Proven | `G5_steps_size`, `G5_chained_linear` | `EvaluationCountTests` |
+| G6 | No string or list it builds is larger than `MaxValueSize` | Proven | `G6_concat_bounded`, `G6_repeat_bounded` | `ResourceTests` |
+| G7 | Compiling or running it never overflows the stack; a script that is too deep is rejected with a `SimpraException` | Holds (the parser is not modelled; the evaluator's depth is proven bounded) | `G7_depth` | `ResourceTests` (in a child process) |
+| G9 | It never crashes the process; every failure is an exception you can catch, and a syntax error is a `SimpraException` with line and column | Holds | `G17_errorWhitelist` | `ErrorWhitelistTests` |
+| G10 | A script that compiles never hits a type error while it runs | Proven, with conditions (the model matches its declared types; your functions return their declared types) | `G10_typeSound` | Conformance corpus |
+| G11 | The same script, model and options always give the same result | Proven, with conditions (your functions are deterministic) | `G11_deterministic` | `DeterminismTests` |
+| G12 | An undeclared variable, or a `let` that redeclares a variable or a model property, is a compile error | Proven for a top-level `return x` and `let`; reserved words as names tested | `G12_undeclared`, `G12_noRedeclare`, `G12_noRootShadow` | `ScopeTests` |
+| G14 | `$mutable` and `$case_sensitive` affect only the code after them in the same run | Proven; nested runs tested | `G14_directiveScope`, `G14_nestedMutableRejected` | `DeterminismTests` |
+| G15, G8 | Out-of-range indexes and missing dictionary keys never throw a raw .NET exception: reads give a missing value, invalid writes a `SimpraException` | Proven | `G15_listIndexOutOfRange`, `G15_dictRead`, `G15_substringErrors` | `ErrorWhitelistTests` |
+| G16, G13 | A `null` in the model becomes a missing value, never a `NullReferenceException` | Proven | `G16_memberOfNull`, `G16_writeThroughNull` | `ErrorWhitelistTests`, `ScopeTests` |
+| G17 | It can fail **only** with `SimpraException`, `OverflowException`, `DivideByZeroException`, or an exception thrown by your own code. No `NullReferenceException`, `InvalidOperationException`, `ArgumentOutOfRangeException` and so on | Proven, with the G10 conditions | `G17_errorWhitelist` | `ErrorWhitelistTests` |
+| G18 | `number(…)` and `date(…)` fail only with a `SimpraException` naming the text (or `OverflowException` for a number too large) | Proven | `G18_number`, `G18_date` | `ErrorWhitelistTests` |
+| G19 | `sum`, `length`, `any in` and `all in` on empty or missing lists give defined results | Proven | `G19_sum`, `G19_lengthMissing`, `G19_anyAllEmpty` | `ErrorWhitelistTests` |
+
+The full statement of each guarantee, with its exact conditions, all theorem and test names and the 28 findings this work fixed, is in [formal/GUARANTEES.md](https://github.com/altasoft/Simpra/blob/main/formal/GUARANTEES.md).
+
+### What you are trusted to provide
+
+The guarantees assume:
+
+- **Your model and functions are safe.** Public properties and methods of the model type and the functions object run as your code: if a function writes files or changes the model, the script can make it do so. Exceptions they throw reach the caller unchanged.
+- **.NET behaves as documented** (`Regex`, `decimal`, `DateTime`).
+- **The ANTLR parser matches the grammar.**
+- **`ExecuteAsync` means the same as `Execute`.** The tests run every safety check on both.
+
+### Limits
+
+- The proofs are about the Lean model. That the C# library agrees with it is shown by the shared corpus and the tests, not proved.
+- A proven step bound is not a time bound: one step can run a regex (limited by `RegexTimeout`) or build a large value (limited by `MaxValueSize`).
+- Two behaviours are intentional:
+  - A missing non-nullable value-type member (`decimal`, `bool`, `DateTime`) reads as `0`, `false` or `DateTime.MinValue`, and `has value` is true for it. Declare such members nullable (`decimal?`) if scripts must tell a missing value from 0.
+  - Characters that start no token, such as `;`, are ignored.
+
+To check the proofs yourself, install [elan](https://github.com/leanprover/elan) and run `lake build` in `formal/`; see [formal/README.md](https://github.com/altasoft/Simpra/blob/main/formal/README.md). Changes made by this work, including breaking ones, are listed in [CHANGELOG.md](https://github.com/altasoft/Simpra/blob/main/CHANGELOG.md).
 
 ## Language Specifics
 

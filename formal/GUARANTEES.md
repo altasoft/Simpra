@@ -530,7 +530,7 @@ same. "Compile" and "run" give the phase.
 4. **Undocumented exception**: a raw .NET exception instead of `SimpraException` or a documented
    error. The host can catch it, but cannot tell a script error from a bug.
 
-**Suggested fixes** refer to the spec's "Proposed hardening" ideas: **Limits** (resource limits in
+**Suggested fixes** use these hardening ideas: **Limits** (resource limits in
 `SimpraCompilerOptions`: regex timeout, maximum nesting depth checked before parsing, maximum string
 and list length), **Cost analysis** (a compile-time bound on value sizes), **Manifest** (a
 capability manifest of reachable host members, and resolving `f(args)` only on the functions
@@ -610,4 +610,7 @@ Two disagreements were found and resolved by changing the model to match C#:
   members.
 - **G7 thresholds** were measured on one Windows machine. The test asserts only the crash, not the
   level.
-- **Lean is not in CI.** `lake build` is a local check.
+- **CI covers Lean only for `main`.** `.github/workflows/lean.yml` runs `lake build`, fails on
+  `sorry` and checks the corpus, on pushes to `main` and pull requests into `main` that touch
+  `formal/**`. A change to the grammar (`.g4`) runs only the C# tests: new syntax must be added to
+  the model and the corpus by hand.

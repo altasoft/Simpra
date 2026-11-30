@@ -5,6 +5,9 @@
 Safety hardening based on a formal analysis of the language (Lean model and proofs in
 [`formal/`](formal/), the full list of guarantees and findings in
 [`formal/GUARANTEES.md`](formal/GUARANTEES.md)). Finding numbers (F1–F28) refer to that document.
+The README has a new section, [Safety and formal verification](README.md#safety-and-formal-verification),
+which lists every guarantee with the Lean theorem and tests behind it. The Lean proofs now run in
+CI (`.github/workflows/lean.yml`).
 
 **This release contains breaking changes.** Some scripts that compiled before are now rejected,
 a few give a different result, and several failures throw a different exception type. Scan stored
