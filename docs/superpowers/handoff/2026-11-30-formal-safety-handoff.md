@@ -55,9 +55,8 @@ New public API: `SimpraCompilerOptions.MaxNestingDepth`, `RegexTimeout`, `MaxVal
 2. ~~F28~~ **accepted** (user, 2026-11-30): nested `if` with conditions like `a > 1 and b` still
    parses in cubic time (120 levels 2.4 s), but no real rule nests that deep. Grammar kept; the red
    test became `Guarantee_F28_NestedIfWithCompoundConditions_RealisticDepth_ParsesFast` (30 levels).
-3. Decision raised, not answered: F19 made `number('abc')` a missing value, and a missing number
-   compares as 0, so `when number(x) < 1000 then 'approve'` now approves garbage input instead of
-   throwing. Switching to SimpraException is one line in `InternalLanguageFunctions.number`.
+3. ~~F19 follow-up~~ **decided** (user, 2026-11-30): `number('abc')` stays a missing value (which
+   compares as 0); rule authors guard with `has value`. Documented in README and GUARANTEES.md.
 
 ## Gotchas
 
