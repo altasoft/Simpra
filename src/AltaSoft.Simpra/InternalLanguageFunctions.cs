@@ -43,8 +43,9 @@ internal static class InternalLanguageFunctions
     public static SimpraString @string(SimpraDate input) => new(input.ToString());
 
     /// <summary>
-    /// Parses a number (invariant culture). A string that is not a number gives a missing value (finding F19: it used to
-    /// throw FormatException); a number outside the <see cref="decimal"/> range still throws OverflowException.
+    /// Parses a number (invariant culture). A missing string gives a missing number. A string that is not a number throws
+    /// a <see cref="SimpraException"/> (finding F19: it threw FormatException; a missing value would compare as 0); a
+    /// number outside the <see cref="decimal"/> range still throws OverflowException.
     /// </summary>
     public static SimpraNumber number(SimpraString input)
     {
@@ -55,16 +56,16 @@ internal static class InternalLanguageFunctions
         {
             return new SimpraNumber(input.Value);
         }
-        catch (FormatException)
+        catch (FormatException e)
         {
-            return (SimpraNumber)SimpraNumber.NoValue;
+            throw new SimpraException($"number: '{input.Value}' is not a number", e);
         }
     }
     public static SimpraNumber number(SimpraBool input) => input.HasValue ? new SimpraNumber(input.Value) : (SimpraNumber)SimpraNumber.NoValue;
 
     /// <summary>
-    /// Parses a date (invariant culture). A string that is not a date gives a missing value (finding F19: it used to
-    /// throw FormatException).
+    /// Parses a date (invariant culture). A missing string gives a missing date. A string that is not a date throws a
+    /// <see cref="SimpraException"/> (finding F19: it threw FormatException).
     /// </summary>
     public static SimpraDate date(SimpraString input)
     {
@@ -75,9 +76,9 @@ internal static class InternalLanguageFunctions
         {
             return new SimpraDate(input.Value);
         }
-        catch (FormatException)
+        catch (FormatException e)
         {
-            return (SimpraDate)SimpraDate.NoValue;
+            throw new SimpraException($"date: '{input.Value}' is not a date", e);
         }
     }
 

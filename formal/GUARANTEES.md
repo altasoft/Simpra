@@ -33,7 +33,7 @@ absurdly deep nested `if` blocks with certain conditions parse in about cubic ti
 | G15 | Safe indexing | Holds (F15, F17 fixed); a 32-bit index overflow is a documented `OverflowException` |
 | G16 | No `NullReferenceException` | Holds: reads give a missing value, a write through null is a `SimpraException` (F16 fixed) |
 | G17 | Exception whitelist | Proven-conditional: only `SimpraException`, overflow, division by zero and host exceptions (F15–F25 fixed) |
-| G18 | Safe conversions | Holds: an unparsable `number(…)`/`date(…)` is a missing value (F19 fixed) |
+| G18 | Safe conversions | Holds: an unparsable `number(…)`/`date(…)` is a `SimpraException` (F19 fixed) |
 | G19 | Empty and missing aggregates | Holds for empty and missing lists from data; the literal `[]` is a compile-time `SimpraException` (F20 fixed) at compile time |
 
 Status values: **Proven** (a Lean theorem, no extra hypotheses beyond H1–H4 apart from minor
@@ -354,8 +354,7 @@ These are stated, not proven. A guarantee that depends on them is only as good a
 - **Guarantee:** missing values (`null` in the model) propagate through `has value`, arithmetic,
   comparisons and built-ins without a `NullReferenceException`.
 - **Status: Holds.** All reads are safe (G16, G19, G10), a write through a null object is a
-  `SimpraException` (F16, fixed), and an unparsable `number(…)`/`date(…)` is a missing value (F19,
-  fixed). By design, a non-nullable .NET value type reads as a present 0/false/`DateTime.MinValue`,
+  `SimpraException` (F16, fixed), and `number(…)`/`date(…)` of a missing string is missing. By design, a non-nullable .NET value type reads as a present 0/false/`DateTime.MinValue`,
   not missing (F11, F12: intended, see G16).
 - **Evidence:** `G16_memberOfNull`, `G16_writeThroughNull`, `G19_lengthMissing`, `G18_numberMissing`.
   Tests: `ScopeTests.Guarantee_G13_MissingValues`, `ErrorWhitelistTests.Guarantee_G16_NullChildAndString`,
@@ -470,7 +469,7 @@ The conformance corpus checks the compile-time wrapping: an `Err.reject x` entry
 | `ArgumentOutOfRangeException` | `'a' * -1` | `''` |
 | `ArgumentOutOfRangeException` | `substring` start + count past the 32-bit range | clamped (`'bc'`) |
 | `ArgumentOutOfRangeException` | date `+`/`-` out of range | `OverflowException` |
-| `FormatException` | `number('abc')`, `date('x')` | missing value |
+| `FormatException` | `number('abc')`, `date('x')` | `SimpraException` naming the text |
 | `ArgumentNullException` | dictionary read with a null key | missing value |
 | `RegexParseException` | `matches` with an invalid pattern | `SimpraException` |
 | `NullReferenceException` | member write through a null object | `SimpraException` with position |
@@ -479,13 +478,15 @@ The conformance corpus checks the compile-time wrapping: an `Err.reject x` entry
 
 - **Guarantee:** `number(...)`, `date(...)` and the implicit conversions between Simpra and host
   types never throw an undocumented exception.
-- **Status: Holds.** `number`/`date` of a missing or unparsable string is missing (F19, fixed: an
-  unparsable string threw `FormatException`); a number with more than 28 digits is a documented
-  `OverflowException`; implicit conversions never fail after compilation (G10). A missing number
-  compares as 0, so a rule must check `has value` before comparing a converted value (intended,
-  owner, 2026-11-30).
-- **Evidence:** `G18_number` (fails only with overflow), `G18_numberMissing`, `G18_date` (never
-  fails). Tests: `ErrorWhitelistTests.Guarantee_G18_ConversionFailure_IsMissing`,
+- **Status: Holds.** `number`/`date` of a missing string is missing; of an unparsable string it is
+  a run-time `SimpraException` naming the text (`number: 'abc' is not a number`). F19, fixed: it
+  threw `FormatException`. A missing value was tried first and rejected by the owner
+  (2026-11-30): it compares as 0, so `when number('abc') < 1000 then 'approve'` approved invalid
+  input. A number with more than 28 digits is a documented `OverflowException`; implicit
+  conversions never fail after compilation (G10).
+- **Evidence:** `G18_number` (fails only with overflow or that `SimpraException`),
+  `G18_numberMissing`, `G18_date` (fails only with that `SimpraException`). Tests:
+  `ErrorWhitelistTests.Guarantee_G18_ConversionFailure_IsSimpraException`,
   `ErrorWhitelistTests.Guarantee_G15_G18_RunTimeFixes_ExactResults`,
   `ErrorWhitelistTests.Guarantee_G9_G17_FailuresAreWhitelisted`.
 
@@ -556,7 +557,7 @@ exception into a `SimpraException` with the script position).
 | F16 | G16, G17 | `DefaultMutable`: `NullChild.Name = 'x'` | Was: `NullReferenceException`. **Fixed** (2026-11-27): null check in the generated assignment; `SimpraException` with the assignment's line and column | `SimpraException` | Undocumented exception | Done | `ErrorWhitelistTests.Guarantee_G16_WriteThroughMissingObject_HasPosition` | `G16_writeThroughNull` |
 | F17 | G15, G17 | `D[NullStr]` (null key); `substring('abc', 2, 2147483647)` | Was: `ArgumentNullException`; `ArgumentOutOfRangeException` (integer wrap). **Fixed** (2026-11-27): missing value (null-key check, key evaluated once); `'bc'` (64-bit arithmetic) | Missing value; clamp to `'bc'` | Undocumented exception | Done | `ErrorWhitelistTests.Guarantee_G15_G18_RunTimeFixes_ExactResults` | `G15_dictNullKey`, `G15_substringErrors` |
 | F18 | G9, G17 | `round(1, 100)`, `round(1.5, -1)`; `'a' * -1`; `date('9999-01-01') + date('9999-01-01')`; `let a = [1]; return length(a / a)` | Was: `ArgumentOutOfRangeException`; `InvalidOperationException` (list division). **Fixed** (2026-11-27): `round` → `SimpraException`; `'a' * -1` → `''`; date overflow → `OverflowException`; list division → `SimpraException`, still at run time (so `Guarantee_G17_ListDivisionInUnreachedBranch_DoesNotThrow` still holds) | `SimpraException`, a documented overflow, or `''` | Undocumented exception | Done | `ErrorWhitelistTests.Guarantee_G17_RunTimeError_IsWhitelisted`, `ErrorWhitelistTests.Guarantee_G15_G18_RunTimeFixes_ExactResults` | `callFn`, `binOp` (Eval.lean), `checkTicks` (Prims.lean) |
-| F19 | G18, G17 | `number('abc')`, `date('x')` | Was: `FormatException`. **Fixed** (2026-11-27): missing value (a number beyond the `decimal` range is still `OverflowException`). A missing number compares as 0, so `when number('abc') < 1000 then …` takes the `then` branch; keeping the missing value instead of throwing is **intended** (owner, 2026-11-30): rule authors guard with `has value` (README) | Missing value | Undocumented exception | Done | `ErrorWhitelistTests.Guarantee_G18_ConversionFailure_IsMissing` | `G18_number`, `G18_date` |
+| F19 | G18, G17 | `number('abc')`, `date('x')` | Was: `FormatException`. **Fixed** (2026-11-30): `SimpraException` naming the text, at run time (a number beyond the `decimal` range is still `OverflowException`). The first fix (2026-11-27) gave a missing value; the owner reverted it because a missing number compares as 0, so `when number('abc') < 1000 then 'approve'` approved invalid input | `SimpraException` | Undocumented exception | Done | `ErrorWhitelistTests.Guarantee_G18_ConversionFailure_IsSimpraException` | `G18_number`, `G18_date` |
 | F20 | G19, G17 | `sum([])`, `[] any in [1]`, `[] all in [1]` (literal `[]`) | Was: compile, `InvalidOperationException`. **Fixed** (2026-11-27): compile, `SimpraException` (wrapping it) | `SimpraException` | Undocumented exception | Done | `ErrorWhitelistTests.Guarantee_G19_EmptyListLiteral_IsSimpraException` | `.list []` rejected in Static.lean |
 | F21 | G17 | `'abc' matches '['` | Was: run, `RegexParseException`. **Fixed** (2026-11-27): `SimpraException` | `SimpraException` | Undocumented exception | Done | `ErrorWhitelistTests.Guarantee_G17_InvalidRegex_IsSimpraException` | `Host.fnConforms` (regex fails with a timeout or `Err.script`) |
 | F22 | G17 | Type errors, even in code that never runs: `not 5`, `-'a'`, `'a' and true`, `if 'a' then …`, `[1, 'a']`, `'b' > 'a' and < 'c'`, `x = 1` then `x = 'a'`, `DefaultMutable` `Amount = true`, `l[true]`, `if false then let y = not 5 end` | Was: compile, `InvalidOperationException`. **Fixed** (2026-11-27): the visitor wraps it in a `SimpraException` at the node's position | `SimpraException` | Undocumented exception | Done | `ErrorWhitelistTests.Guarantee_G17_CompileTimeError_IsSimpraException`, `ErrorWhitelistTests.Guarantee_G17_CompileTimeError_HasPosition` | `Err.reject` in `typecheck` (Typecheck.lean) |

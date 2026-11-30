@@ -434,33 +434,35 @@ theorem G16_writeThroughNull (h : Host) (e rhs : Expr) (p : String) (st st1 st2 
 /-! ## G18: conversions -/
 
 /-- **G18 (`number`).** `number(s)` of a present string fails only with `overflow` (beyond the
-`decimal` range, e.g. 29+ digits); an unparsable string gives a missing number, as a missing
-string does. (Finding F19, fixed: an unparsable string threw `FormatException`.) -/
+`decimal` range, e.g. 29+ digits) or, for an unparsable string, a run-time `SimpraException`
+naming it; a missing string gives a missing number. (Finding F19, fixed: an unparsable string
+threw `FormatException`. A missing value was tried and rejected: it compares as 0.) -/
 theorem G18_number (h : Host) (s : String) (st : State) (e : Err)
     (he : callFn h "number" [.str (some s)] (some true) st = .error e) :
-    e = .overflow := by
+    e = .overflow ∨ (parseNumber s = none ∧ e = .script s!"number: '{s}' is not a number") := by
   simp only [callFn, show ((some true : Option Bool) == some false) = false from rfl,
     Bool.false_eq_true, if_false] at he
   cases hp : parseNumber s with
-  | none => rw [hp] at he; cases he
+  | none => rw [hp] at he; cases he; exact Or.inr ⟨rfl, rfl⟩
   | some q =>
     rw [hp] at he
     simp only [checkedNum_eq] at he
     split at he
     · cases he
-    · cases he; rfl
+    · cases he; exact Or.inl rfl
 
 theorem G18_numberMissing (h : Host) (st : State) :
     callFn h "number" [.str none] (some true) st = .ok (.num none, st) := rfl
 
-/-- **G18 (`date`).** `date(s)` never fails: an unparsable string gives a missing date.
-(Finding F19, fixed: it threw `FormatException`.) -/
+/-- **G18 (`date`).** `date(s)` fails only for an unparsable string, with a run-time
+`SimpraException` naming it. (Finding F19, fixed: it threw `FormatException`.) -/
 theorem G18_date (h : Host) (s : String) (st : State) (e : Err)
-    (he : callFn h "date" [.str (some s)] (some true) st = .error e) : False := by
+    (he : callFn h "date" [.str (some s)] (some true) st = .error e) :
+    parseDate s = none ∧ e = .script s!"date: '{s}' is not a date" := by
   simp only [callFn, show ((some true : Option Bool) == some false) = false from rfl,
     Bool.false_eq_true, if_false] at he
   cases hp : parseDate s with
-  | none => rw [hp] at he; cases he
+  | none => rw [hp] at he; cases he; exact ⟨rfl, rfl⟩
   | some t => rw [hp] at he; cases he
 
 /-! ## G19: empty and missing aggregates -/

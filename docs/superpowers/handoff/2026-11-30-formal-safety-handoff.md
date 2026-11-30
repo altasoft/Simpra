@@ -59,8 +59,9 @@ New public API: `SimpraCompilerOptions.MaxNestingDepth`, `RegexTimeout`, `MaxVal
 2. ~~F28~~ **accepted** (user, 2026-11-30): nested `if` with conditions like `a > 1 and b` still
    parses in cubic time (120 levels 2.4 s), but no real rule nests that deep. Grammar kept; the red
    test became `Guarantee_F28_NestedIfWithCompoundConditions_RealisticDepth_ParsesFast` (30 levels).
-3. ~~F19 follow-up~~ **decided** (user, 2026-11-30): `number('abc')` stays a missing value (which
-   compares as 0); rule authors guard with `has value`. Documented in README and GUARANTEES.md.
+3. ~~F19 follow-up~~ **reversed** (user, 2026-11-30): `number('abc')`/`date('x')` now throw a run-time
+   `SimpraException` naming the text (a missing value compared as 0 and approved invalid input).
+   C#, Lean (`callFn`, `G18_number`, `G18_date`, Lean tests) and docs updated.
 
 ## Gotchas
 

@@ -216,8 +216,8 @@ Simpra provides a set of internal functions out-of-the-box:
   - `substring(str, index, count)` – `count` characters starting at a **1-based** position (`substring('hello', 2, 3)` is `'ell'`)
 
 - **Conversion**
-  - `number(str)` – converts a string (or boolean) to a number; a string that is not a number gives a missing value (`number('abc') has value` is `false`). A missing number compares as 0, so guard untrusted input: `when number(Input) has value and number(Input) < 1000 then …`
-  - `date(str)` – converts a string to a date; a string that is not a date gives a missing value
+  - `number(str)` – converts a string (or boolean) to a number; a string that is not a number throws a `SimpraException` when the script runs (`number: 'abc' is not a number`); a missing string gives a missing number
+  - `date(str)` – converts a string to a date; a string that is not a date throws a `SimpraException` when the script runs; a missing string gives a missing date
   - `string(x)` – converts a number, boolean or date to a string
 
 ---

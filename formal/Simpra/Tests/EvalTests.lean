@@ -233,7 +233,7 @@ def goM (e : Expr) : Res := run Host.sample missingSchema immut missingHeap (.ex
 #guard retVal (goE (.call "substring" [.str "hello", .num 2, .num 3])) == some (str "ell")
 #guard retVal (goE (.call "substring" [.str "hello", .num 0, .num 99])) == some (str "hello")
 #guard retVal (goE (.call "number" [.str " 1,234.5 "])) == some (.num (some (Dec.ofFrac 2469 2)))
-#guard retVal (goE (.call "number" [.str "abc"])) == some (.num none) -- F19 fixed: missing value
+#guard errOf (goE (.call "number" [.str "abc"])) == some (.script "number: 'abc' is not a number") -- F19
 #guard retVal (goE (.call "string" [.num (Dec.ofFrac 3 2)])) == some (str "1.5")
 #guard retVal (goE (.call "string" [.bool true])) == some (str "True")
 -- unknown function goes to the host; Host.sample throws

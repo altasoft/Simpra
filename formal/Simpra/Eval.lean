@@ -437,19 +437,19 @@ def callFn (h : Host) (f : String) (args : List Value) (builtin? : Option Bool) 
   | "string", [.num a] => ret (.str (a.map fmtDec)) st
   | "string", [.bool b] => ret (.str (b.map fmtBool)) st
   | "string", [.date d] => ret (.str (d.map fmtDate)) st
-  -- :34-35 decimal.Parse(InvariantCulture): FormatException (run time, unlisted; controller
-  -- run: `number('abc')`)
+  -- :49-62 decimal.Parse(InvariantCulture); not a number: SimpraException (F19 fixed: it was
+  -- FormatException)
   | "number", [.str none] => ret (.num none) st
   | "number", [.str (some s)] =>
     match parseNumber s with
-    | none => ret (.num none) st -- not a number: missing value (F19 fixed)
+    | none => .error (Err.script s!"number: '{s}' is not a number")
     | some q => do ret (← checkedNum q) st
   | "number", [.bool b] => ret (.num (b.map fun x => if x then 1 else 0)) st
-  -- :37 DateTime.Parse(InvariantCulture)
+  -- :69-82 DateTime.Parse(InvariantCulture); not a date: SimpraException (F19 fixed)
   | "date", [.str none] => ret (.date none) st
   | "date", [.str (some s)] =>
     match parseDate s with
-    | none => ret (.date none) st -- not a date: missing value (F19 fixed)
+    | none => .error (Err.script s!"date: '{s}' is not a date")
     | some t => ret (.date (some t)) st
   -- :13-14 / Types/SimpraString.cs:66-90; missing input passes through
   | "substring", [.str none, .num _] | "substring", [.str none, .num _, .num _] => ret (.str none) st

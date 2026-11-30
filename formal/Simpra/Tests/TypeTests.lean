@@ -329,9 +329,9 @@ def scr (m : String) : Option Err := some (.script m)
 -- round(1.5, 100), round(1.5, -1) → SimpraException
 #guard errOf (goE (.call "round" [.num (Dec.ofFrac 3 2), .num 100])) == scr "round: the number of decimal places must be between 0 and 28"
 #guard errOf (goE (.call "round" [.num (Dec.ofFrac 3 2), .unary .neg (.num 1)])) == scr "round: the number of decimal places must be between 0 and 28"
--- number('abc'), date('x') → missing value
-#guard retVal (goE (.call "number" [.str "abc"])) == some (.num none)
-#guard retVal (goE (.call "date" [.str "x"])) == some (.date none)
+-- number('abc'), date('x') → SimpraException
+#guard errOf (goE (.call "number" [.str "abc"])) == scr "number: 'abc' is not a number"
+#guard errOf (goE (.call "date" [.str "x"])) == scr "date: 'x' is not a date"
 -- D[NullStr] → missing value
 #guard errOf (goE (.index (.var "D") (.var "NullStr"))) == none
 -- 'abc' matches '[' → SimpraException (the host regex reports it); null operand → False

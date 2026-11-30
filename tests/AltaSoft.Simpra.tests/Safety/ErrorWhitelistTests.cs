@@ -92,8 +92,9 @@ namespace AltaSoft.Simpra.Tests.Safety
             ["NullChild.Name = 'x'\r\nreturn 1", typeof(NullReferenceException), true]);
 
         public static IEnumerable<object[]> ConversionFailures() => SafetyAssert.OnBothPaths(
-            ["return number('abc')"],
-            ["return date('x')"]);
+            ["return number('abc')", "number: 'abc' is not a number"],
+            ["return date('x')", "date: 'x' is not a date"],
+            ["return when number('abc') < 1000 then 'approve' else 'reject' end", "number: 'abc' is not a number"]);
 
         public static IEnumerable<object[]> EmptyListLiterals() => SafetyAssert.OnBothPaths(
             ["return sum([])", 0m],
@@ -399,15 +400,15 @@ namespace AltaSoft.Simpra.Tests.Safety
         [Theory]
         [Trait("Category", "SafetyGuarantee")]
         [MemberData(nameof(ConversionFailures))]
-        public void Guarantee_G18_ConversionFailure_IsMissing(string code, bool async)
+        public void Guarantee_G18_ConversionFailure_IsSimpraException(string code, string message, bool async)
         {
-            // An unparsable string converts to a missing value. Fixed finding F19: it was FormatException at run time.
+            // An unparsable string is a run-time SimpraException naming the text. Fixed finding F19: it was
+            // FormatException; a missing value (2026-11-27 to 2026-11-30) was rejected by the owner because a missing number
+            // compares as 0, so `when number('abc') < 1000 then 'approve'` approved invalid input.
             // Lean: G18_number, G18_date.
-            var exception = Record.Exception(() => SafetyRunner.Run<object?, SafetyModel>(new SafetyModel(), code, async));
+            var exception = Assert.Throws<SimpraException>(() => SafetyRunner.Run<object?, SafetyModel>(new SafetyModel(), code, async));
 
-            Assert.IsNotType<FormatException>(exception);
-            if (exception is not null)
-                Assert.IsType<SimpraException>(exception);
+            Assert.Contains(message, exception.Message, StringComparison.Ordinal);
         }
 
         [Theory]
@@ -442,8 +443,8 @@ namespace AltaSoft.Simpra.Tests.Safety
 
             Assert.Equal("bc", SafetyRunner.Run<string, SafetyModel>(model, "return substring('abc', 2, 2147483647)", async));
             Assert.Equal(0m, SafetyRunner.Run<decimal, SafetyModel>(model, "return length('a' * -1)", async));
-            Assert.False(SafetyRunner.Run<bool, SafetyModel>(model, "return number('abc') has value", async));
-            Assert.False(SafetyRunner.Run<bool, SafetyModel>(model, "return date('x') has value", async));
+            Assert.False(SafetyRunner.Run<bool, SafetyModel>(model, "return number(NullStr) has value", async));
+            Assert.False(SafetyRunner.Run<bool, SafetyModel>(model, "return date(NullStr) has value", async));
             Assert.False(SafetyRunner.Run<bool, SafetyModel>(model, "return D[NullStr] has value", async));
             Assert.Throws<OverflowException>(() => SafetyRunner.Run<object?, SafetyModel>(model, "return date('9999-01-01') + date('9999-01-01')", async));
             Assert.Throws<OverflowException>(() => SafetyRunner.Run<object?, SafetyModel>(model, "return number('12345678901234567890123456789012')", async));
