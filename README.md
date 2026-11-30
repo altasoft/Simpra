@@ -1,4 +1,4 @@
-﻿# AltaSoft.Simpra
+# AltaSoft.Simpra
 [![Version](https://img.shields.io/nuget/v/AltaSoft.Simpra?label=Version&color=0c3c60&style=for-the-badge&logo=nuget)](https://www.nuget.org/profiles/AltaSoft)
 [![Dot NET 10+](https://img.shields.io/static/v1?label=DOTNET&message=10%2B&color=0c3c60&style=for-the-badge)](https://dotnet.microsoft.com)
 
@@ -70,6 +70,7 @@ Or in your `.csproj` (see the NuGet badge above for the latest version):
 - **Pattern Matching**
   - `matches` (regular expression — matches anywhere in the string; use `^…$` to match the whole string)
   - `like` (SQL-like patterns: `%` matches any sequence, `_` matches a single character)
+  - Both stop with a `SimpraException` after `SimpraCompilerOptions.RegexTimeout` (default 1 second); an invalid `matches` pattern is also a `SimpraException`
   ```simpra
   email matches '^[a-z]+@[a-z]+[.][a-z]+$'
   name like 'Jo%'
@@ -114,7 +115,7 @@ return when color is 'red' then 'Stop'
 
 Simpra supports directives that influence evaluation of the code that follows them:
 
-- **$mutable on/off** – Enables or disables assignment to **model properties** (local variables are always mutable). `$mutable on` is only allowed when `SimpraCompilerOptions.MutabilityOption` is `DefaultImmutable` or `DefaultMutable`; with the default `Immutable` option it throws a `SimpraException`. See [Compiler Options](#compiler-options).
+- **$mutable on/off** – Enables or disables assignment to **model properties** (local variables are always mutable). `$mutable on` is only allowed when `SimpraCompilerOptions.MutabilityOption` is `DefaultImmutable` or `DefaultMutable`; with the default `Immutable` option it throws a `SimpraException`. `$mutable on` must be at the top level of the script, not inside an `if` block: it takes effect when the script is compiled, so inside a branch it would also enable writes when the branch never runs. See [Compiler Options](#compiler-options).
 - **$case_sensitive on/off** – Controls case sensitivity in string comparisons (`is`, `like`, `matches`).
 
 Example:
@@ -142,6 +143,15 @@ return str like 'A%'    # true
   ```simpra
   $mutable on
   Transfer.Amount = Transfer.Amount + 50
+  ```
+
+- **Lists of the model are read as copies.** Changing one in place (`Values[1] = 9`, `Values += 4`) would change only the copy, so it is a compile-time `SimpraException`. Copy it into a local variable to work on it, or (with mutability enabled) assign the whole list:
+
+  ```simpra
+  let l = Values
+  l += 4                  # changes the local copy only
+  $mutable on
+  Values = Values + 4     # writes the model's list
   ```
 
 ---
@@ -176,10 +186,13 @@ Simpra supports chained comparison expressions without repeating the left-hand o
 
 ```simpra
 let x = 5
-return x > 0 and < 10    # true
+return x > 0 and < 10    # true:  x > 0 and x < 10 (inside the range)
+return x < 0 or > 3      # true:  x < 0 or x > 3   (outside the range)
 ```
 
-This allows constructs like `a < b and < c` for concise range checks.
+This allows constructs like `a < b and < c` for concise range checks. The left operand is
+evaluated once. `and` stops after a false first comparison and `or` after a true one, as the
+ordinary `and`/`or` operators do.
 
 ---
 
@@ -203,8 +216,8 @@ Simpra provides a set of internal functions out-of-the-box:
   - `substring(str, index, count)` – `count` characters starting at a **1-based** position (`substring('hello', 2, 3)` is `'ell'`)
 
 - **Conversion**
-  - `number(str)` – converts a string (or boolean) to a number
-  - `date(str)` – converts a string to a date
+  - `number(str)` – converts a string (or boolean) to a number; a string that is not a number gives a missing value (`number('abc') has value` is `false`)
+  - `date(str)` – converts a string to a date; a string that is not a date gives a missing value
   - `string(x)` – converts a number, boolean or date to a string
 
 ---
@@ -279,6 +292,8 @@ var model = new TestModel { Transfer = new Transfer { Amount = 50, Currency = "U
 ```
 
 The `compilerOptions` argument is passed as `null` (defaults) unless an example needs specific options — see [Compiler Options](#compiler-options).
+
+A call `f(…)` in a script resolves to a built-in function, a public method of the model type, or a public method of the external functions object (`TestFunctions` above). `GetType`, `ToString`, `Equals`, `GetHashCode` and property accessors are never callable, and members of reflection types (`Type`, `Assembly`, …) are never readable.
 
 ### Evaluating Simple Expressions
 
@@ -387,6 +402,11 @@ var result = simpra.Execute<bool, TestModel>(model, expression, options);
 |---|---|---|
 | `MutabilityOption` | `Immutable` – model properties can never be assigned; `$mutable on` throws<br>`DefaultImmutable` – read-only until `$mutable on`<br>`DefaultMutable` – assignable unless `$mutable off` | `Immutable` |
 | `StringComparisonOption` | `CaseSensitive`, `IgnoreCase` (can be changed in code with `$case_sensitive`) | `CaseSensitive` |
+| `MaxNestingDepth` | The deepest nesting a script may use: parentheses, `[ ]`, unary operators, `has value`, `when`, function-call arguments, indexes and `if` blocks inside one another. A deeper script throws a `SimpraException` at compile time. Chains such as `a + b + c` or `a and b and c` are not nesting | `128` |
+| `RegexTimeout` | The longest time one `matches` or `like` comparison may take; a longer one (e.g. a catastrophically backtracking pattern) throws a `SimpraException` | 1 second |
+| `MaxValueSize` | The largest string (characters) or list (elements) a script may build with `+`, `*` or `+=`; a larger one throws a `SimpraException` before it is allocated. Values read from the model or returned by functions are not limited | `1048576` |
+
+Compiling also checks the remaining stack, so a script too deep or too long for the stack (for example a chain of tens of thousands of terms) throws a `SimpraException` instead of crashing the process.
 
 ### Mutability: Modifying Model Properties
 
