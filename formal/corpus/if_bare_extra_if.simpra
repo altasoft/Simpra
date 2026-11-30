@@ -1,0 +1,6 @@
+if Nint2 < 10 then
+    return 1
+if Nint2 < 25 then
+    return 3
+end
+return 5

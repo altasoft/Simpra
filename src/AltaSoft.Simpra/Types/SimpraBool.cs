@@ -48,7 +48,7 @@ internal struct SimpraBool : ISimpraType<bool>
     public static SimpraBool operator &(SimpraBool a, bool b) => new(a.Value && b);
     public static SimpraBool operator &(bool a, SimpraBool b) => new(a && b.Value);
 
-    public static SimpraList<SimpraBool, bool> operator +(SimpraBool a, SimpraList<SimpraBool, bool> b) => new(b.Value.Concat([a]));
+    public static SimpraList<SimpraBool, bool> operator +(SimpraBool a, SimpraList<SimpraBool, bool> b) => SimpraList<SimpraBool, bool>.Prepend(a, b);
 
     public static bool operator ==(SimpraBool a, SimpraBool b) => a.Value == b.Value;
     public static bool operator !=(SimpraBool a, SimpraBool b) => !(a == b);

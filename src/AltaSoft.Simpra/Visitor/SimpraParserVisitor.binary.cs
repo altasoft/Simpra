@@ -51,12 +51,19 @@ internal partial class SimpraParserVisitor<TResult, TModel>
         return ComparisonOperatorToExpression(expr, Expression.Default(typeof(int)), @operator);
     }
 
-    private static BinaryExpression HandleChainedComparison(Expression left, string leftOperator, Expression expr, string rightOperator, Expression right)
+    private static BlockExpression HandleChainedComparison(Expression left, string leftOperator, Expression expr, string rightOperator, Expression right, bool isOr)
     {
-        left = ComparisonOperatorToExpression(expr, left, leftOperator);
-        right = ComparisonOperatorToExpression(expr, right, rightOperator);
+        // `expr` is evaluated once into a temporary: using the node in both comparisons would evaluate it twice
+        // (and 2^n times when chained comparisons are nested), repeating every host call inside it.
+        var operand = Expression.Variable(expr.Type, "chainedOperand");
 
-        return Expression.AndAlso(left, right);
+        left = ComparisonOperatorToExpression(operand, left, leftOperator);
+        right = ComparisonOperatorToExpression(operand, right, rightOperator);
+
+        // `x < a and > b` is `x < a && x > b`; `x < a or > b` is `x < a || x > b`. Both short-circuit.
+        var combined = isOr ? Expression.OrElse(left, right) : Expression.AndAlso(left, right);
+
+        return Expression.Block([operand], Expression.Assign(operand, expr), combined);
     }
 
     private static MethodCallExpression HandleInOperator(Expression left, Expression right, ParserRuleContext context)
@@ -72,14 +79,19 @@ internal partial class SimpraParserVisitor<TResult, TModel>
         return CallBuiltinStaticMethod(left.Type, nameof(SimpraList<SimpraString, string>.All), [left, right], context);
     }
 
-    private static MethodCallExpression HandleLikeOperator(Expression left, Expression right, ParserRuleContext context)
+    private MethodCallExpression HandleLikeOperator(Expression left, Expression right, ParserRuleContext context)
     {
-        return CallBuiltinStaticMethod(left.Type, nameof(SimpraString.Like), [left, right], context);
+        return CallBuiltinStaticMethod(left.Type, nameof(SimpraString.Like), [left, right, RegexTimeoutConstant()], context);
     }
-    private static MethodCallExpression HandleMatchesOperator(Expression left, Expression right, ParserRuleContext context)
+    private MethodCallExpression HandleMatchesOperator(Expression left, Expression right, ParserRuleContext context)
     {
-        return CallBuiltinStaticMethod(left.Type, nameof(SimpraString.Matches), [left, right], context);
+        return CallBuiltinStaticMethod(left.Type, nameof(SimpraString.Matches), [left, right, RegexTimeoutConstant()], context);
     }
+
+    /// <summary>
+    /// The compiler's <see cref="SimpraCompilerOptions.RegexTimeout"/>, passed to every <c>like</c>/<c>matches</c> call.
+    /// </summary>
+    private ConstantExpression RegexTimeoutConstant() => Expression.Constant(_compilerOptions.RegexTimeout, typeof(TimeSpan));
 
     private static MethodCallExpression HandleMin(Expression left, Expression right, ParserRuleContext context)
     {

@@ -9,11 +9,13 @@ on:
     paths:
       - 'src/**'
       - 'tests/**'
+      - 'formal/corpus/**'
   pull_request:
     branches: [ "main" ]
     paths:
       - 'src/**'
       - 'tests/**'
+      - 'formal/corpus/**'
 
 jobs:
   build:
