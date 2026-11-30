@@ -202,7 +202,9 @@ public class Simpra
     /// <summary>
     /// Parses in two stages (ANTLR's recommended strategy). Stage 1 uses SLL prediction, which decides each choice from
     /// a short lookahead, and gives up at the first syntax error. If it succeeds, its tree is the one full LL prediction
-    /// would build. Only when it fails does stage 2 re-parse with full LL prediction and the default error handling.
+    /// would build. Only when it fails does stage 2 re-parse with full LL prediction, which reports a syntax error as a
+    /// <see cref="SimpraException"/> (finding F26; only a missing <c>end</c> of a <c>when</c> is added silently, see
+    /// <see cref="SimpraErrorStrategy"/>).
     /// Full LL takes about cubic time on nested <c>if</c> blocks (finding F28: 400 levels took a minute), because
     /// <c>extraIf: ELSE? IF …</c> makes a bare <c>if</c> after a block ambiguous. SLL avoids that for most scripts, but
     /// ordinary conditions such as <c>a &gt; 1 and b</c> (which could start a chained comparison) need stage 2, so an
@@ -211,6 +213,8 @@ public class Simpra
     private static SimpraParser.ProgramContext ParseProgram(string simpraCode)
     {
         var lexer = new SimpraLexer(new AntlrInputStream(simpraCode));
+        lexer.RemoveErrorListeners();
+        lexer.AddErrorListener(SyntaxErrorListener.Instance);
         var tokens = new CommonTokenStream(lexer);
         var parser = new SimpraParser(tokens);
 
@@ -226,8 +230,8 @@ public class Simpra
         {
             tokens.Seek(0);
             parser.Reset();
-            parser.AddErrorListener(ConsoleErrorListener<IToken>.Instance);
-            parser.ErrorHandler = new DefaultErrorStrategy();
+            parser.AddErrorListener(SyntaxErrorListener.Instance);
+            parser.ErrorHandler = new SimpraErrorStrategy();
             parser.Interpreter.PredictionMode = Antlr4.Runtime.Atn.PredictionMode.LL;
             return parser.program();
         }

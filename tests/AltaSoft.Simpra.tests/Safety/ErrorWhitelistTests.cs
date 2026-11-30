@@ -107,7 +107,21 @@ namespace AltaSoft.Simpra.Tests.Safety
             ["return 1 += 2"],
             ["let return = 1\r\nreturn 1"],
             ["let if = 1\r\nreturn 1"],
-            ["return Amount.GetType()"]);
+            ["return Amount.GetType()"],
+            ["return (1 + 2"],
+            ["return when true 1 else 2 end"],
+            ["if true then\r\nreturn 1"],
+            // The `end` closes the `when`, so the `if` has none. ANTLR used to add it at the end of the script, moving
+            // `return x` into the `if` block.
+            ["let x = 0\r\nif false then\r\nx = when true then 1 else 2\r\nend\r\nreturn x"],
+            // A `when` without `end` inside an `if` block: ANTLR's prediction gave up at the first `if` and parsed the
+            // whole script as empty, so it returned null.
+            ["if true then\r\nlet x = when false then 'a' else 'b'\r\nreturn x\r\nend\r\nreturn 'c'"]);
+
+        public static IEnumerable<object[]> MissingWhenEnd() => SafetyAssert.OnBothPaths(
+            ["return when 1 > 0 then 'big' else 'small'", "big"],
+            ["let x = when 1 > 0 then 'big' else 'small'\r\nreturn x + '!'", "big!"],
+            ["return when true then when false then 'a' else 'b' else 'c'", "b"]);
 
         public static IEnumerable<object[]> EmptyBlocks() => SafetyAssert.OnBothPaths(
             ["if true then\r\nelse\r\nend\r\nreturn 1"],
@@ -294,16 +308,37 @@ namespace AltaSoft.Simpra.Tests.Safety
         }
 
         [Theory]
-        [Trait("Category", "SafetyOpenFinding")]
+        [Trait("Category", "SafetyGuarantee")]
         [MemberData(nameof(SyntaxErrors))]
-        public void Finding_F26_G9_SyntaxError_IsRejectedWithSimpraException(string code, bool async)
+        public void Guarantee_G9_SyntaxError_IsRejectedWithSimpraException(string code, bool async)
         {
-            // SAFE BEHAVIOUR (asserted): a script that does not match the grammar is rejected at compile time with a
-            // SimpraException. OBSERVED: Simpra.cs keeps ANTLR's default error handling: the error is printed to the
-            // console ("line 1:9 mismatched input '+=' expecting <EOF>"), the parser repairs the tree, and the repaired
-            // program is compiled. `return 1 += 2` drops `+= 2` and returns 1; the other rows compile a repaired tree and
-            // fail later with NullReferenceException or ArgumentException, or run. Outside the Lean model (H3).
+            // A script that does not match the grammar is rejected at compile time with a SimpraException. Fixed finding
+            // F26: ANTLR printed the error to the console, repaired the tree and the repaired program was compiled
+            // (`return 1 += 2` dropped `+= 2` and returned 1). Outside the Lean model (H3).
             Assert.Throws<SimpraException>(() => SafetyRunner.Compile<object?, SafetyModel>(code, async, s_mutable));
+        }
+
+        [Theory]
+        [Trait("Category", "SafetyGuarantee")]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Guarantee_G9_SyntaxError_ReportsPosition(bool async)
+        {
+            var exception = Assert.Throws<SimpraException>(() => SafetyRunner.Compile<object?, SafetyModel>("let a = 1\r\nreturn 1 += 2", async, s_mutable));
+
+            Assert.Equal(2, exception.Line);
+            Assert.Equal(10, exception.Column);
+            Assert.Contains("'+='", exception.Message);
+        }
+
+        [Theory]
+        [Trait("Category", "SafetyGuarantee")]
+        [MemberData(nameof(MissingWhenEnd))]
+        public void Guarantee_G9_MissingEndOfWhen_IsAccepted(string code, string expected, bool async)
+        {
+            // The one repair kept for compatibility (F26): a `when` expression without its `end`. The `end` is added
+            // where the expression cannot continue, which is what the author meant.
+            Assert.Equal(expected, SafetyRunner.Run<string, SafetyModel>(new SafetyModel(), code, async));
         }
 
         [Theory]

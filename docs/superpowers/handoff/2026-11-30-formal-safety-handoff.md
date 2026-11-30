@@ -7,9 +7,9 @@ F1–F28 with status, tests and Lean references).
 ## How to verify
 
 ```bash
-# C#, excluding open findings (must be all green: 837 on net10.0 and net11.0)
+# C#, excluding open findings (must be all green: 869 on net10.0 and net11.0)
 dotnet test tests/AltaSoft.Simpra.tests --filter "Category!=SafetyOpenFinding"
-# open findings (red by design until fixed)
+# open findings (red by design until fixed; none left since F26)
 dotnet test tests/AltaSoft.Simpra.tests --filter "Category=SafetyOpenFinding"
 # Lean model and proofs (no `sorry`), then the conformance check
 cd formal && lake build && lake env lean Simpra/ConformanceCheck.lean
@@ -28,7 +28,7 @@ line endings. The test suite takes ~25 s (child-process crash tests in `Resource
 - `GUARANTEES.md` rows say "Was: … **Fixed** (date): …".
 - Follow `.editorconfig` (CRLF for `.cs`), no primary constructors (user's global rule).
 - CI (`.github/workflows/dotnet.yml`) runs `dotnet test` unfiltered, so it is red while open
-  findings exist; the user has not asked to change CI.
+  findings exist; none are left (all green since F26 was fixed).
 
 ## Fixed in this session (all with tests, Lean, docs)
 
@@ -48,10 +48,14 @@ New public API: `SimpraCompilerOptions.MaxNestingDepth`, `RegexTimeout`, `MaxVal
 
 ## Open
 
-1. **F26 (on hold, user's decision)**: syntax errors are repaired by ANTLR instead of rejected
-   (`return 1 += 2` returns 1). A strict listener breaks 5 existing tests that omit the `end` of
-   `when … else …` (README says `end` is required). Decide: make `end` optional in the grammar, or
-   require it.
+1. ~~F26~~ **fixed** (2026-11-30): `SyntaxErrors.cs` (`SyntaxErrorListener`, `SimpraErrorStrategy`)
+   makes every syntax error a `SimpraException` with line/column, nothing on the console. Only a
+   missing `end` of a `when` is still added silently (grammar unchanged: an optional `end` would
+   make scripts ambiguous). Inside an `if` block that repair is impossible and the script is now
+   rejected (before, it parsed as empty and returned null).
+   **New, not yet raised as a finding:** the lexer sends unknown characters to the hidden channel
+   (`ERROR: . -> channel(HIDDEN)`), so `return 1;` and `return 1 @` return 1 (verified). Rejecting
+   them could break scripts that end lines with `;`; ask the user. Noted in GUARANTEES.md (G9).
 2. ~~F28~~ **accepted** (user, 2026-11-30): nested `if` with conditions like `a > 1 and b` still
    parses in cubic time (120 levels 2.4 s), but no real rule nests that deep. Grammar kept; the red
    test became `Guarantee_F28_NestedIfWithCompoundConditions_RealisticDepth_ParsesFast` (30 levels).

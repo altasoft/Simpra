@@ -408,6 +408,8 @@ var result = simpra.Execute<bool, TestModel>(model, expression, options);
 
 Compiling also checks the remaining stack, so a script too deep or too long for the stack (for example a chain of tens of thousands of terms) throws a `SimpraException` instead of crashing the process.
 
+A syntax error is a `SimpraException` at compile time with the line and column (`Line:1, Column: 10. Syntax error: mismatched input '+=' expecting <EOF>`); nothing is written to the console. For compatibility, a `when` expression whose `end` is left out is still accepted where the expression clearly ends (`return when a then 1 else 2`), but not inside an `if` block; write the `end`.
+
 ### Mutability: Modifying Model Properties
 
 ```csharp

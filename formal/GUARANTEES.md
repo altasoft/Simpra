@@ -9,7 +9,7 @@ Some guarantees do **not** hold in the real library. Each of these is a finding.
 [findings table](#findings) lists all of them, with a test that reproduces it and a suggested fix.
 The most serious ones were crashes of the host process (deep nesting, G7), unbounded regex time
 (G4), unbounded memory (G6) and the reach of scripts into the model's methods and reflection (G1);
-all are fixed. Open: syntax errors are repaired instead of rejected (F26, on hold). Accepted:
+all are fixed, as is the silent repair of syntax errors (F26). Accepted:
 absurdly deep nested `if` blocks with certain conditions parse in about cubic time (F28).
 
 ## Summary
@@ -24,10 +24,10 @@ absurdly deep nested `if` blocks with certain conditions parse in about cubic ti
 | G6 | Bounded memory | Holds per value: no string or list a script builds exceeds `MaxValueSize` (F2, F3 fixed) |
 | G7 | No stack overflow | Holds: nesting limit `MaxNestingDepth` (128) and stack checks give a `SimpraException` (F1 fixed) |
 | G8 | No invalid element access | Holds: reads give a missing value; out-of-range writes are a `SimpraException` (F15 fixed) |
-| G9 | Failures are catchable exceptions | Holds (F1, F2, F3 fixed). Open: syntax errors are repaired, not rejected (F26) |
+| G9 | Failures are catchable exceptions | Holds (F1, F2, F3, F26 fixed). Open: unknown characters such as `;` are skipped by the lexer |
 | G10 | Type soundness | Proven-conditional |
 | G11 | Determinism | Proven-conditional (host, culture). `GetHashCode()` is no longer callable (F13 fixed) |
-| G12 | Scope safety | Partially holds: proven for a top-level `return x` of an undeclared `x` and a top-level `let` that redeclares a variable or a model property; a reserved word as a name throws `NullReferenceException` (parser, not modelled) |
+| G12 | Scope safety | Partially holds: proven for a top-level `return x` of an undeclared `x` and a top-level `let` that redeclares a variable or a model property; a reserved word as a name is a syntax error (`SimpraException`, F24, F26 fixed) |
 | G13 | Missing-value safety | Holds (F16 fixed); value-type defaults are intended (F11, F12) |
 | G14 | Directive scoping | Holds: `$mutable on` only at the top level (F6 fixed), nested runs restore the flag (F9 fixed) |
 | G15 | Safe indexing | Holds (F15, F17 fixed); a 32-bit index overflow is a documented `OverflowException` |
@@ -279,12 +279,21 @@ These are stated, not proven. A guarantee that depends on them is only as good a
   host member (H1). Deep nesting is rejected instead of overflowing the stack (G7, F1 fixed). A
   string or list that would exceed `MaxValueSize` is a `SimpraException` before it is allocated
   (G6, F2, F3 fixed), so a run allocates at most about `size × MaxValueSize`; values from the model
-  or host functions are not limited (H1). Open: a syntax error is
-  repaired by the parser instead of being rejected, so `return 1 += 2` returns 1 (F26, on hold).
+  or host functions are not limited (H1). A syntax error is a `SimpraException` with its line and
+  column at compile time, and nothing is printed to the console (F26 fixed: the parser repaired
+  it, so `return 1 += 2` returned 1). The one repair kept is a missing `end` of a `when`
+  expression, added where the expression cannot continue; inside an `if` block that is not
+  possible and the script is rejected (before the fix it parsed as empty and returned null).
+  Open: the lexer skips characters that start no token (`ERROR: . -> channel(HIDDEN)` in
+  `SimpraLexer.g4`), so `return 1;` and `return 1 @` return 1 without an error (decision pending:
+  rejecting them may break scripts that end lines with `;`).
 - **Evidence:** `G17_errorWhitelist` (the complete list of run-time errors in the model). Tests:
   `ErrorWhitelistTests.Guarantee_G9_G17_FailuresAreWhitelisted`,
   `ResourceTests.Guarantee_G7_DeepScript_RejectedWithSimpraException`,
-  `ErrorWhitelistTests.Finding_F26_G9_SyntaxError_IsRejectedWithSimpraException` (open).
+  `ErrorWhitelistTests.Guarantee_G9_SyntaxError_IsRejectedWithSimpraException`,
+  `ErrorWhitelistTests.Guarantee_G9_SyntaxError_ReportsPosition`,
+  `ErrorWhitelistTests.Guarantee_G9_MissingEndOfWhen_IsAccepted`,
+  `SyntaxErrorConsoleTests.Guarantee_G9_Parser_WritesNothingToConsole`.
 
 ### G10 Type soundness
 
@@ -331,9 +340,8 @@ These are stated, not proven. A guarantee that depends on them is only as good a
   `x` is already declared (`G12_noRedeclare`) or is a model property (`G12_noRootShadow`). An
   undeclared variable used elsewhere (inside a larger expression, a branch or an assignment) is not
   covered by a theorem; the C# test checks `return y + 1`. A reserved word as a name (`let return = 1`) is a
-  `SimpraException` at compile time (F24, fixed by the visitor's wrapping; it was
-  `NullReferenceException`). It is a syntax error that the parser repairs, so its message is about
-  the repaired tree, not the reserved word (F26); the parser is not modelled (H3). A `let` inside a
+  `SimpraException` at compile time: a syntax error at the reserved word (F24, F26 fixed; it was
+  `NullReferenceException`); the parser is not modelled (H3). A `let` inside a
   branch is visible after the branch (program scope); after a
   branch that did not run, the variable is missing.
 - **Evidence:** `G12_undeclared`, `G12_noRedeclare`, `G12_noRootShadow`. Tests:
@@ -552,10 +560,10 @@ exception into a `SimpraException` with the script position).
 | F20 | G19, G17 | `sum([])`, `[] any in [1]`, `[] all in [1]` (literal `[]`) | Was: compile, `InvalidOperationException`. **Fixed** (2026-11-27): compile, `SimpraException` (wrapping it) | `SimpraException` | Undocumented exception | Done | `ErrorWhitelistTests.Guarantee_G19_EmptyListLiteral_IsSimpraException` | `.list []` rejected in Static.lean |
 | F21 | G17 | `'abc' matches '['` | Was: run, `RegexParseException`. **Fixed** (2026-11-27): `SimpraException` | `SimpraException` | Undocumented exception | Done | `ErrorWhitelistTests.Guarantee_G17_InvalidRegex_IsSimpraException` | `Host.fnConforms` (regex fails with a timeout or `Err.script`) |
 | F22 | G17 | Type errors, even in code that never runs: `not 5`, `-'a'`, `'a' and true`, `if 'a' then …`, `[1, 'a']`, `'b' > 'a' and < 'c'`, `x = 1` then `x = 'a'`, `DefaultMutable` `Amount = true`, `l[true]`, `if false then let y = not 5 end` | Was: compile, `InvalidOperationException`. **Fixed** (2026-11-27): the visitor wraps it in a `SimpraException` at the node's position | `SimpraException` | Undocumented exception | Done | `ErrorWhitelistTests.Guarantee_G17_CompileTimeError_IsSimpraException`, `ErrorWhitelistTests.Guarantee_G17_CompileTimeError_HasPosition` | `Err.reject` in `typecheck` (Typecheck.lean) |
-| F23 | G17 | `when true then 1 else 'a' end`, `(1 is 1) < 5`, `DefaultMutable` `D['a'] = 'x'`, `return Amount.GetType()` | Was: compile, `ArgumentException`. **Fixed** (2026-11-27): `SimpraException` (wrapped). `Amount.GetType()` is also a syntax error the parser repairs (F26) | `SimpraException` | Undocumented exception | Done | `ErrorWhitelistTests.Guarantee_G17_CompileTimeError_IsSimpraException` | `Err.reject` (Typecheck.lean) |
-| F24 | G12, G17 | `let return = 1`, `let if = 1` | Was: compile, `NullReferenceException` (a null left by the parser's error repair). **Fixed** (2026-11-27): `SimpraException` (wrapped). The underlying syntax error is still repaired, not reported (F26) | `SimpraException` | Undocumented exception | Done | `ErrorWhitelistTests.Guarantee_G17_CompileTimeError_IsSimpraException` | Outside the model (H3) |
+| F23 | G17 | `when true then 1 else 'a' end`, `(1 is 1) < 5`, `DefaultMutable` `D['a'] = 'x'`, `return Amount.GetType()` | Was: compile, `ArgumentException`. **Fixed** (2026-11-27): `SimpraException` (wrapped). `Amount.GetType()` is now rejected earlier, as a syntax error (F26) | `SimpraException` | Undocumented exception | Done | `ErrorWhitelistTests.Guarantee_G17_CompileTimeError_IsSimpraException` | `Err.reject` (Typecheck.lean) |
+| F24 | G12, G17 | `let return = 1`, `let if = 1` | Was: compile, `NullReferenceException` (a null left by the parser's error repair). **Fixed** (2026-11-27): `SimpraException` (wrapped). Since F26 is fixed, the syntax error itself is reported | `SimpraException` | Undocumented exception | Done | `ErrorWhitelistTests.Guarantee_G17_CompileTimeError_IsSimpraException` | Outside the model (H3) |
 | F25 | G17 | `DefaultMutable`: `let z = set_Amount(7)` (a void model method) | Was: compile, `ArgumentException`; the model was unchanged. **Fixed** (2026-11-27): `SimpraException` (wrapped). Manifest (as F7) would remove the method | `SimpraException` | Undocumented exception | Done | `ErrorWhitelistTests.Guarantee_G17_CompileTimeError_IsSimpraException` | Model methods are host functions (`Host.fn`); not modelled |
-| F26 | G9, G17 | `return 1 += 2`, `let return = 1`, `let if = 1`, `return Amount.GetType()` (syntax errors) | Same: ANTLR prints `line 1:9 mismatched input '+=' expecting <EOF>` to the console, repairs the tree, and the repaired program is compiled. `return 1 += 2` returns 1 (`+= 2` is dropped); the others fail later with `NullReferenceException` (F24) or `ArgumentException` (F23) | `SimpraException` with the line and column, at compile time | Wrong result | Replace ANTLR's console error listener in `Simpra.cs` with one that throws `SimpraException`. **On hold** (2026-11-27): the fix breaks scripts that omit the `end` of a `when` expression (5 existing tests do; the README says `end` is required), which ANTLR repairs today. Decide first whether `end` becomes optional in the grammar or required | `ErrorWhitelistTests.Finding_F26_G9_SyntaxError_IsRejectedWithSimpraException` | Outside the model (H3: the parser matches the grammar) |
+| F26 | G9, G17 | `return 1 += 2`, `let return = 1`, `let if = 1`, `return Amount.GetType()` (syntax errors) | Was: ANTLR printed `line 1:9 mismatched input '+=' expecting <EOF>` to the console, repaired the tree, and the repaired program was compiled. `return 1 += 2` returned 1 (`+= 2` dropped); the others failed later with `NullReferenceException` (F24) or `ArgumentException` (F23); a `when` without `end` inside an `if` block made the whole script parse as empty (it returned null). **Fixed** (2026-11-30): `SyntaxErrorListener` and `SimpraErrorStrategy` (`SyntaxErrors.cs`) turn every syntax error into a `SimpraException` with its line and column, and print nothing. For compatibility a missing `end` of a `when` expression is still added silently where the expression cannot continue (5 existing tests omit it); the grammar is unchanged, since an optional `end` would make some scripts ambiguous. Not covered: the lexer still skips characters that start no token, so `return 1;` returns 1 (see G9) | `SimpraException` with the line and column, at compile time | Wrong result | Done | `ErrorWhitelistTests.Guarantee_G9_SyntaxError_IsRejectedWithSimpraException`, `ErrorWhitelistTests.Guarantee_G9_SyntaxError_ReportsPosition`, `ErrorWhitelistTests.Guarantee_G9_MissingEndOfWhen_IsAccepted`, `SyntaxErrorConsoleTests.Guarantee_G9_Parser_WritesNothingToConsole` | Outside the model (H3: the parser matches the grammar) |
 | F27 | — | `Amount < 10 or > 40` (chained comparison with `or`; Amount = 50) | Was: false for every Amount: `HandleChainedComparison` never read the connective and always built `AndAlso`, so `or` meant `and`. **Fixed** (2026-11-27): `or` builds `OrElse` | `x < a or x > b` | Wrong result | Done (`OperatorTests.ChainedComparison_WithOrKeyword_*` updated: it pinned the AND behaviour) | `ChainedComparisonTests.Guarantee_ChainedOr_IsDisjunction` | `Eval.lean` `.chained` now honours the connective; corpus `chained_or` is now true. Found 2026-11-27 while fixing F5 |
 | F28 | G4 | 100, 200, 400 nested `if` blocks | Was: compiling took 1.1 s, 7.6 s, 60 s (about cubic), in the ANTLR parser, before `MaxNestingDepth` can reject the script. **Partly fixed** (2026-11-27): two-stage parsing (SLL first, full LL only if SLL fails) parses nested `if`s with simple conditions in linear time. **Still open**: with conditions such as `a > 1 and a < 100` (which could start a chained comparison) SLL gives up and LL is still cubic (60 levels 0.36 s, 120 levels 2.4 s, 200 levels 10 s). **Accepted** (owner, 2026-11-30): no real rule nests that deep, so the grammar is kept; 30 levels compile in milliseconds | Compile time about linear in the script size | Slow compile of absurdly deep scripts | Not applied. Would be: make `else` required in `extraIf: ELSE? IF …` (the optional `else` makes a bare `if` after a block ambiguous: a new arm or a nested statement); this would remove the undocumented `else`-less arm form (`if a then … if b then … end`), which `ControlFlowTests.…FromNestedIfWithoutElse` and corpus `if_bare_extra_if` use | `ResourceTests.Guarantee_F28_NestedIfWithCompoundConditions_RealisticDepth_ParsesFast`, `ResourceTests.Guarantee_F28_NestedIfWithSimpleConditions_ParsesFast` | Outside the model (H3). Found 2026-11-27 while fixing F1 |
 
