@@ -24,7 +24,7 @@ absurdly deep nested `if` blocks with certain conditions parse in about cubic ti
 | G6 | Bounded memory | Holds per value: no string or list a script builds exceeds `MaxValueSize` (F2, F3 fixed) |
 | G7 | No stack overflow | Holds: nesting limit `MaxNestingDepth` (128) and stack checks give a `SimpraException` (F1 fixed) |
 | G8 | No invalid element access | Holds: reads give a missing value; out-of-range writes are a `SimpraException` (F15 fixed) |
-| G9 | Failures are catchable exceptions | Holds, except memory exhaustion (G6). Open: syntax errors are repaired, not rejected (F26) |
+| G9 | Failures are catchable exceptions | Holds (F1, F2, F3 fixed). Open: syntax errors are repaired, not rejected (F26) |
 | G10 | Type soundness | Proven-conditional |
 | G11 | Determinism | Proven-conditional (host, culture). `GetHashCode()` is no longer callable (F13 fixed) |
 | G12 | Scope safety | Partially holds: proven for a top-level `return x` of an undeclared `x` and a top-level `let` that redeclares a variable or a model property; a reserved word as a name throws `NullReferenceException` (parser, not modelled) |
@@ -274,10 +274,12 @@ These are stated, not proven. A guarantee that depends on them is only as good a
 ### G9 Failures are catchable exceptions
 
 - **Guarantee:** a failing script raises an exception the host can catch, never a process crash.
-- **Status: Holds, except memory exhaustion.** Failures are `SimpraException` (compile time, and
+- **Status: Holds.** Failures are `SimpraException` (compile time, and
   run-time errors of built-ins), `OverflowException`, `DivideByZeroException`, or an exception of a
-  host member (H1). Deep nesting is rejected instead of overflowing the stack (G7, F1 fixed). The
-  memory growth of G6 still ends in `OutOfMemoryException` (F2, F3, open). Open: a syntax error is
+  host member (H1). Deep nesting is rejected instead of overflowing the stack (G7, F1 fixed). A
+  string or list that would exceed `MaxValueSize` is a `SimpraException` before it is allocated
+  (G6, F2, F3 fixed), so a run allocates at most about `size × MaxValueSize`; values from the model
+  or host functions are not limited (H1). Open: a syntax error is
   repaired by the parser instead of being rejected, so `return 1 += 2` returns 1 (F26, on hold).
 - **Evidence:** `G17_errorWhitelist` (the complete list of run-time errors in the model). Tests:
   `ErrorWhitelistTests.Guarantee_G9_G17_FailuresAreWhitelisted`,
