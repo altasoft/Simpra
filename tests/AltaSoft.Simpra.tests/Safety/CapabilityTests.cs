@@ -16,58 +16,100 @@ namespace AltaSoft.Simpra.Tests.Safety
         public void Guarantee_G1_NonPublicAndUnknownFunctionsRejected(string code, bool async) =>
             Assert.Throws<SimpraException>(() => SafetyRunner.Run<object?, SafetyModel, SafetyFunctions>(new SafetyModel(), new SafetyFunctions(), code, async));
 
-        [Theory]
-        [Trait("Category", "SafetyFinding")]
-        [InlineData(false)]
-        [InlineData(true)]
-        public void Finding_G1_TypePropertyExposesReflection(bool async)
-        {
-            // SAFE BEHAVIOUR: a property of type System.Type (or any reflection type) is not readable from a script
-            // (SimpraException at compile time). Observed: its whole public property graph is readable, e.g. the
-            // assembly and its file path (H1 exposure: the host declared the property).
-            var model = new SafetyModel();
+        // Fixed finding F7: every row compiled and ran. GetType() returned the model's Type, and from there the host
+        // assembly's file path was readable, with or without an external functions object.
+        public static IEnumerable<object[]> ModelObjectMethodCalls() => SafetyAssert.OnBothPaths(
+            ["return GetType()", false],
+            ["return GetType()", true],
+            ["return GetType().Assembly", false],
+            ["return GetType().Assembly.Location", false],
+            ["return ToString()", false],
+            ["return Equals(1)", false],
+            ["return get_Amount()", false]);
 
-            Assert.Same(typeof(string).Assembly, SafetyRunner.Run<object?, SafetyModel>(model, "return T.Assembly", async));
-            Assert.Equal("String", SafetyRunner.Run<string, SafetyModel>(model, "return T.Name", async));
-            Assert.Equal(typeof(string).Assembly.Location, SafetyRunner.Run<string, SafetyModel>(model, "return T.Assembly.Location", async));
+        public static IEnumerable<object[]> ReflectionMemberReads() => SafetyAssert.OnBothPaths(
+            ["return T.Assembly"],
+            ["return T.Name"],
+            ["return T.Assembly.Location"]);
+
+        // Never callable, on the model or on the functions object.
+        public static IEnumerable<object[]> NeverCallable() => SafetyAssert.OnBothPaths(
+            ["return GetType()"],
+            ["return ToString()"],
+            ["return Equals(1)"],
+            ["return GetHashCode()"],
+            ["return get_Amount()"],
+            ["return get_Calls()"]);
+
+        [Theory]
+        [Trait("Category", "SafetyGuarantee")]
+        [MemberData(nameof(ReflectionMemberReads))]
+        public void Guarantee_G1_TypeProperty_IsNotReadable(string code, bool async)
+        {
+            // A property of type System.Type (or any reflection type) is not readable from a script (SimpraException at
+            // compile time). Fixed finding F8: its whole public property graph was readable, e.g. the CoreLib assembly and
+            // its file path. Lean: G1_capability (H1 now excludes reflection-typed members).
+            Assert.Throws<SimpraException>(() => SafetyRunner.Run<object?, SafetyModel>(new SafetyModel(), code, async));
         }
 
         [Theory]
-        [Trait("Category", "SafetyFinding")]
+        [Trait("Category", "SafetyGuarantee")]
         [InlineData(false)]
         [InlineData(true)]
-        public void Finding_G1_ModelObjectMethodsAreCallable(bool async)
+        public void Guarantee_G1_HostFunctionReturningType_IsRejected(bool async)
         {
-            // SAFE BEHAVIOUR: `f(args)` resolves only to the external functions object and the built-ins; GetType(),
-            // ToString(), Equals() and property getters of the model are not callable (SimpraException).
-            // Observed: functions are looked up on the model type first (public instance and static methods, including
-            // System.Object's), so GetType() returns the model's Type, and from there the assembly and its file path
-            // are readable, with or without an external functions object.
-            var model = new SafetyModel();
+            // The same rule for a host function's result: TypeOf() returns System.Type, so calling it does not compile.
+            var error = Assert.Throws<SimpraException>(() => SafetyRunner.Run<object?, SafetyModel, SafetyFunctions>(new SafetyModel(), new SafetyFunctions(), "return TypeOf().Assembly", async));
 
-            Assert.Same(typeof(SafetyModel), SafetyRunner.Run<object?, SafetyModel>(model, "return GetType()", async));
-            Assert.Same(typeof(SafetyModel), SafetyRunner.Run<object?, SafetyModel, SafetyFunctions>(model, new SafetyFunctions(), "return GetType()", async));
-            Assert.Same(typeof(SafetyModel).Assembly, SafetyRunner.Run<object?, SafetyModel>(model, "return GetType().Assembly", async));
-            Assert.Equal(typeof(SafetyModel).Assembly.Location, SafetyRunner.Run<string, SafetyModel>(model, "return GetType().Assembly.Location", async));
-            Assert.Equal(typeof(SafetyModel).FullName, SafetyRunner.Run<string, SafetyModel>(model, "return ToString()", async));
-            Assert.False(SafetyRunner.Run<bool, SafetyModel>(model, "return Equals(1)", async));
-            Assert.Equal(50m, SafetyRunner.Run<decimal, SafetyModel>(model, "return get_Amount()", async));
+            Assert.Contains("reflection", error.Message, StringComparison.Ordinal);
         }
 
         [Theory]
-        [Trait("Category", "SafetyFinding")]
+        [Trait("Category", "SafetyGuarantee")]
+        [MemberData(nameof(ModelObjectMethodCalls))]
+        public void Guarantee_G1_ModelObjectMethods_AreNotCallable(string code, bool withFunctions, bool async)
+        {
+            // GetType(), ToString(), Equals() and property getters of the model are not callable (SimpraException); ordinary
+            // public model methods are (Guarantee_G1_OrdinaryModelMethod_IsCallable).
+            // Fixed finding F7. Lean: Host.fn covers all callable names; G1_capability treats host results as roots (H1).
+            var model = new SafetyModel();
+
+            if (withFunctions)
+                Assert.Throws<SimpraException>(() => SafetyRunner.Run<object?, SafetyModel, SafetyFunctions>(model, new SafetyFunctions(), code, async));
+            else
+                Assert.Throws<SimpraException>(() => SafetyRunner.Run<object?, SafetyModel>(model, code, async));
+        }
+
+        [Theory]
+        [Trait("Category", "SafetyGuarantee")]
         [InlineData(false)]
         [InlineData(true)]
-        public void Finding_G11_GetHashCodeDependsOnObjectIdentity(bool async)
+        public void Guarantee_G1_OrdinaryModelMethod_IsCallable(bool async)
         {
-            // SAFE BEHAVIOUR: a script's result depends only on the model's data. Observed: `GetHashCode()` resolves to
-            // the model's object.GetHashCode, so the result depends on object identity: two models with equal data give
-            // each its own (run-dependent) hash code.
-            var first = new SafetyModel();
-            var second = new SafetyModel();
+            // Blocking System.Object's members and accessors keeps ordinary public model methods callable.
+            Assert.Equal(4m, SafetyRunner.Run<decimal, SafetyModel>(new SafetyModel(), "return Double(2)", async));
+        }
 
-            Assert.Equal((decimal)first.GetHashCode(), SafetyRunner.Run<decimal, SafetyModel>(first, "return GetHashCode()", async));
-            Assert.Equal((decimal)second.GetHashCode(), SafetyRunner.Run<decimal, SafetyModel>(second, "return GetHashCode()", async));
+        [Theory]
+        [Trait("Category", "SafetyGuarantee")]
+        [MemberData(nameof(NeverCallable))]
+        public void Guarantee_G1_ObjectMembersAndAccessors_NeverCallable(string code, bool async)
+        {
+            // System.Object's members and property accessors are excluded on the model and on the functions object
+            // (findings F7, F13).
+            Assert.Throws<SimpraException>(() => SafetyRunner.Run<object?, SafetyModel, SafetyFunctions>(new SafetyModel(), new SafetyFunctions(), code, async));
+        }
+
+        [Theory]
+        [Trait("Category", "SafetyGuarantee")]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Guarantee_G11_GetHashCode_IsNotCallable(bool async)
+        {
+            // A script's result depends only on the model's data, so `GetHashCode()` (object identity) is not callable.
+            // Fixed finding F13: it returned the model object's hash code, so two models with equal data gave different
+            // results. Lean: G11_deterministic assumes a deterministic host (H1).
+            Assert.Throws<SimpraException>(() => SafetyRunner.Run<decimal, SafetyModel>(new SafetyModel(), "return GetHashCode()", async));
         }
     }
 }

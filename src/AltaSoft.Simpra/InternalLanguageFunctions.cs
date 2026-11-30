@@ -22,7 +22,18 @@ internal static class InternalLanguageFunctions
     public static SimpraNumber length(SimpraList<SimpraString, string> input) => new(input.Value.Count);
 
     public static SimpraNumber round(SimpraNumber input) => input.HasValue ? new SimpraNumber(Math.Round(input.Value, 0)) : input;
-    public static SimpraNumber round(SimpraNumber input, SimpraNumber decimals) => input.HasValue ? new SimpraNumber(Math.Round(input.Value, (int)decimals.Value)) : input;
+    public static SimpraNumber round(SimpraNumber input, SimpraNumber decimals)
+    {
+        if (!input.HasValue)
+            return input;
+
+        // Math.Round(decimal, int) accepts 0..28 digits and throws ArgumentOutOfRangeException otherwise (finding F18).
+        var digits = (int)decimals.Value;
+        if (digits is < 0 or > 28)
+            throw new SimpraException($"round: the number of decimal places must be between 0 and 28, not {digits}");
+
+        return new SimpraNumber(Math.Round(input.Value, digits));
+    }
 
     public static SimpraNumber abs(SimpraNumber input) => input.HasValue ? new SimpraNumber(Math.Abs(input.Value)) : input;
     public static SimpraNumber sum(SimpraList<SimpraNumber, decimal> input) => input.HasValue ? input.Value.Sum(x => x.Value) : (SimpraNumber)SimpraNumber.NoValue;
@@ -31,10 +42,44 @@ internal static class InternalLanguageFunctions
     public static SimpraString @string(SimpraBool input) => new(input.ToString());
     public static SimpraString @string(SimpraDate input) => new(input.ToString());
 
-    public static SimpraNumber number(SimpraString input) => input.HasValue ? new SimpraNumber(input.Value) : (SimpraNumber)SimpraNumber.NoValue;
+    /// <summary>
+    /// Parses a number (invariant culture). A string that is not a number gives a missing value (finding F19: it used to
+    /// throw FormatException); a number outside the <see cref="decimal"/> range still throws OverflowException.
+    /// </summary>
+    public static SimpraNumber number(SimpraString input)
+    {
+        if (!input.HasValue)
+            return (SimpraNumber)SimpraNumber.NoValue;
+
+        try
+        {
+            return new SimpraNumber(input.Value);
+        }
+        catch (FormatException)
+        {
+            return (SimpraNumber)SimpraNumber.NoValue;
+        }
+    }
     public static SimpraNumber number(SimpraBool input) => input.HasValue ? new SimpraNumber(input.Value) : (SimpraNumber)SimpraNumber.NoValue;
 
-    public static SimpraDate date(SimpraString input) => input.HasValue ? new SimpraDate(input.Value) : (SimpraDate)SimpraDate.NoValue;
+    /// <summary>
+    /// Parses a date (invariant culture). A string that is not a date gives a missing value (finding F19: it used to
+    /// throw FormatException).
+    /// </summary>
+    public static SimpraDate date(SimpraString input)
+    {
+        if (!input.HasValue)
+            return (SimpraDate)SimpraDate.NoValue;
+
+        try
+        {
+            return new SimpraDate(input.Value);
+        }
+        catch (FormatException)
+        {
+            return (SimpraDate)SimpraDate.NoValue;
+        }
+    }
 
 #pragma warning restore IDE1006 // Naming Styles
     // ReSharper enable InconsistentNaming

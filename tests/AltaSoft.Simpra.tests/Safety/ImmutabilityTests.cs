@@ -36,14 +36,17 @@ namespace AltaSoft.Simpra.Tests.Safety
             ["let l = Values\r\nl[1] = 9\r\nreturn l[1]", "immutable", 9m],
             ["let l = Values\r\nl[1] = 9\r\nreturn l[1]", "defaultImmutable", 9m]);
 
+        // The last column is the result if the write is applied (DefaultMutable only). OBSERVED for every row: the write is
+        // accepted, goes to a fresh copy of the list and is lost; the script reads back 1 (index write) or 3 (length).
         public static IEnumerable<object[]> DroppedModelListWrites() => SafetyAssert.OnBothPaths(
-            ["Values[1] = 9\r\nreturn Values[1]", "immutable", 1m],
-            ["Values[1] = 9\r\nreturn Values[1]", "defaultImmutable", 1m],
-            ["Values[1] = 9\r\nreturn Values[1]", "mutable", 1m],
-            ["Values += 4\r\nreturn length(Values)", "immutable", 3m],
-            ["Values += 4\r\nreturn length(Values)", "defaultImmutable", 3m],
-            ["Values += 4\r\nreturn length(Values)", "mutable", 3m],
-            ["Values -= 1\r\nreturn length(Values)", "immutable", 3m]);
+            ["Values[1] = 9\r\nreturn Values[1]", "immutable", 9m],
+            ["Values[1] = 9\r\nreturn Values[1]", "defaultImmutable", 9m],
+            ["Values[1] = 9\r\nreturn Values[1]", "mutable", 9m],
+            ["Values += 4\r\nreturn length(Values)", "immutable", 4m],
+            ["Values += 4\r\nreturn length(Values)", "defaultImmutable", 4m],
+            ["Values += 4\r\nreturn length(Values)", "mutable", 4m],
+            ["Values -= 1\r\nreturn length(Values)", "immutable", 2m],
+            ["Values -= 1\r\nreturn length(Values)", "mutable", 2m]);
 
         public static IEnumerable<object[]> ModelListWrites() => SafetyAssert.OnBothPaths(
             ["Values[1] = 9\r\nreturn 1", "immutable"],
@@ -111,32 +114,50 @@ namespace AltaSoft.Simpra.Tests.Safety
         [MemberData(nameof(ModelListWrites))]
         public void Guarantee_G2_ModelListWrite_ModelUnchanged(string code, string mutability, bool async)
         {
-            // G2 holds for list writes: the model's list is never modified (see Finding_G2_ModelListWriteSilentlyDropped
-            // for why the write is still a finding).
+            // G2 holds for list writes: the model's list is never modified. Since finding F10 was fixed, the write is
+            // rejected at compile time (see Guarantee_G2_ModelListWrite_IsRejected).
             var model = new SafetyModel();
             var values = model.Values;
 
-            SafetyRunner.Run<decimal, SafetyModel>(model, code, async, Options(mutability));
+            var exception = Record.Exception(() => SafetyRunner.Run<decimal, SafetyModel>(model, code, async, Options(mutability)));
+
+            if (exception is not null)
+                Assert.IsType<SimpraException>(exception);
 
             Assert.Same(values, model.Values);
             AssertUnchanged(model);
         }
 
         [Theory]
-        [Trait("Category", "SafetyFinding")]
+        [Trait("Category", "SafetyGuarantee")]
         [MemberData(nameof(DroppedModelListWrites))]
-        public void Finding_G2_ModelListWriteSilentlyDropped(string code, string mutability, decimal expected, bool async)
+        public void Guarantee_G2_ModelListWrite_IsRejected(string code, string mutability, decimal applied, bool async)
         {
-            // SAFE BEHAVIOUR: an index write or `+=`/`-=` on a model list property is rejected with SimpraException
-            // under Immutable/DefaultImmutable (as a scalar property write is), and under DefaultMutable it is either
-            // applied or rejected. Observed: accepted under every option, applied to a fresh copy of the list, and lost;
-            // reading the property again returns the old value. The model is unchanged, so G2 itself holds.
+            // An index write or `+=`/`-=` on a model list is rejected at compile time under every mutability option, with a
+            // message that points to assigning the whole list. (`applied` is the result a write-back would have given;
+            // the expected safe behaviour allowed "applied or rejected" under DefaultMutable, and rejection was chosen.)
+            // Fixed finding F10: accepted under every option, applied to a fresh copy of the list, and lost.
+            // Lean: G2_modelListWriteRejected (formerly G2_finding_modelListIndexWriteDropped/AppendDropped).
+            _ = applied;
             var model = new SafetyModel();
 
-            var result = SafetyRunner.Run<decimal, SafetyModel>(model, code, async, Options(mutability));
+            var error = Assert.Throws<SimpraException>(() => SafetyRunner.Run<decimal, SafetyModel>(model, code, async, Options(mutability)));
 
-            Assert.Equal(expected, result);
+            Assert.Contains("Assign the whole list", error.Message, StringComparison.Ordinal);
             AssertUnchanged(model);
+        }
+
+        [Theory]
+        [Trait("Category", "SafetyGuarantee")]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Guarantee_G2_WholeListAssignment_StillWorks(bool async)
+        {
+            // The form the error message suggests: under DefaultMutable, assigning the whole list writes the model.
+            var model = new SafetyModel();
+
+            Assert.Equal(4m, SafetyRunner.Run<decimal, SafetyModel>(model, "Values = Values + 4\r\nreturn length(Values)", async, s_mutable));
+            Assert.Equal([1m, 2m, 3m, 4m], model.Values);
         }
 
         [Theory]

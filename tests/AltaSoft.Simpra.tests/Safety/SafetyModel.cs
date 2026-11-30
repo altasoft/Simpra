@@ -33,6 +33,11 @@ namespace AltaSoft.Simpra.Tests.Safety
         public SafetyValueChild? NullValueChild { get; set; }
 
         public string? NullStr { get; set; }
+
+        /// <summary>
+        /// An ordinary public model method; callable from a script.
+        /// </summary>
+        public decimal Double(decimal value) => value * 2;
     }
 
     /// <summary>
@@ -73,5 +78,10 @@ namespace AltaSoft.Simpra.Tests.Safety
         /// Runs a nested, case-sensitive Simpra program from inside a host callback.
         /// </summary>
         public bool NestedRun() => new Simpra().Execute<bool, SafetyModel>(new SafetyModel(), "return 'a' is 'A'", null);
+
+        /// <summary>
+        /// A host function that returns a reflection object.
+        /// </summary>
+        public Type TypeOf() => typeof(string);
     }
 }

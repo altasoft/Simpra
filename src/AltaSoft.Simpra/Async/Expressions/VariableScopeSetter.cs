@@ -6,6 +6,15 @@ namespace AltaSoft.Simpra.Async.Expressions;
 
 internal sealed class VariableScopeSetter : ExpressionVisitor
 {
+    /// <inheritdoc />
+    public override Expression? Visit(Expression? node)
+    {
+        // The rewriters recurse once per level of the expression tree; a long `and`/`or` chain overflowed the stack
+        // here on the async path (finding F1). This throws a catchable exception first (reported as SimpraException).
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+        return base.Visit(node);
+    }
+
     private readonly ILookup<BlockExpression?, ParameterExpression> _blockVariables;
     private readonly Func<ParameterExpression, bool> _unmanaged;
     private readonly Func<ParameterExpression, bool> _toRemove;

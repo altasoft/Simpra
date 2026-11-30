@@ -96,9 +96,18 @@ namespace AltaSoft.Simpra.Tests.Safety
             ["return date('x')"]);
 
         public static IEnumerable<object[]> EmptyListLiterals() => SafetyAssert.OnBothPaths(
-            ["return sum([])"],
-            ["return [] any in [1]"],
-            ["return [] all in [1]"]);
+            ["return sum([])", 0m],
+            ["return [] any in [1]", false],
+            ["return [] all in [1]", true]);
+
+        // Every row printed an ANTLR "line x:y" error to the console and was compiled from a repaired tree.
+        // `set_Amount(7)` as a statement is also a syntax error, but its repaired tree already fails with a
+        // SimpraException, so it is not evidence and is not listed (ImmutabilityTests.RejectedWrites still runs it).
+        public static IEnumerable<object[]> SyntaxErrors() => SafetyAssert.OnBothPaths(
+            ["return 1 += 2"],
+            ["let return = 1\r\nreturn 1"],
+            ["let if = 1\r\nreturn 1"],
+            ["return Amount.GetType()"]);
 
         public static IEnumerable<object[]> EmptyBlocks() => SafetyAssert.OnBothPaths(
             ["if true then\r\nelse\r\nend\r\nreturn 1"],
@@ -234,12 +243,11 @@ namespace AltaSoft.Simpra.Tests.Safety
         [InlineData(true)]
         public void Guarantee_G16_AppendToNullList(bool async)
         {
-            // No exception. The append goes to a copy of the (missing) list and is lost: see Finding_G2_ModelListWriteSilentlyDropped.
+            // No NullReferenceException. An append to a model list is rejected at compile time (it would go to a copy and be
+            // lost; fixed finding F10, see Guarantee_G2_ModelListWrite_IsRejected), and the model is unchanged.
             var model = new SafetyModel();
 
-            var result = SafetyRunner.Run<decimal, SafetyModel>(model, "NullList += 4\r\nreturn length(NullList)", async, s_mutable);
-
-            Assert.Equal(0m, result);
+            Assert.Throws<SimpraException>(() => SafetyRunner.Run<decimal, SafetyModel>(model, "NullList += 4\r\nreturn length(NullList)", async, s_mutable));
             Assert.Null(model.NullList);
         }
 
@@ -286,78 +294,163 @@ namespace AltaSoft.Simpra.Tests.Safety
         }
 
         [Theory]
+        [Trait("Category", "SafetyOpenFinding")]
+        [MemberData(nameof(SyntaxErrors))]
+        public void Finding_F26_G9_SyntaxError_IsRejectedWithSimpraException(string code, bool async)
+        {
+            // SAFE BEHAVIOUR (asserted): a script that does not match the grammar is rejected at compile time with a
+            // SimpraException. OBSERVED: Simpra.cs keeps ANTLR's default error handling: the error is printed to the
+            // console ("line 1:9 mismatched input '+=' expecting <EOF>"), the parser repairs the tree, and the repaired
+            // program is compiled. `return 1 += 2` drops `+= 2` and returns 1; the other rows compile a repaired tree and
+            // fail later with NullReferenceException or ArgumentException, or run. Outside the Lean model (H3).
+            Assert.Throws<SimpraException>(() => SafetyRunner.Compile<object?, SafetyModel>(code, async, s_mutable));
+        }
+
+        [Theory]
+        [Trait("Category", "SafetyGuarantee")]
+        [MemberData(nameof(CompileTimeRawExceptions))]
+        public void Guarantee_G17_CompileTimeError_IsSimpraException(string code, Type observed, bool mutable, bool async)
+        {
+            // A type error is reported as SimpraException at compile time, never as a raw exception from the Expression
+            // factories. Fixed findings F20, F22–F25: the visitor wraps them (with the node's position); `observed` is the
+            // raw type C# threw before.
+            // Lean: Err.reject in typecheck (Typecheck.lean).
+            var options = mutable ? s_mutable : null;
+
+            var exception = Record.Exception(() => SafetyRunner.Compile<object?, SafetyModel>(code, async, options));
+
+            Assert.False(exception is not null && exception.GetType() == observed, $"Still the raw {observed.Name}: {exception?.Message}");
+            Assert.IsType<SimpraException>(exception);
+        }
+
+        [Theory]
+        [Trait("Category", "SafetyGuarantee")]
+        [MemberData(nameof(RunTimeRawExceptions))]
+        public void Guarantee_G17_RunTimeError_IsWhitelisted(string code, Type observed, bool mutable, bool async)
+        {
+            // The program fails with SimpraException (or a documented whitelisted error), or yields a missing value; never a
+            // raw exception from the runtime. Fixed findings F15–F18; `observed` is the raw type C# threw before.
+            // Lean: execAssign, callFn, binOp (Eval.lean), checkTicks (Prims.lean); KnownUnlisted.
+            // Compile and run are recorded together, so a fix that rejects the program at compile time also passes.
+            var options = mutable ? s_mutable : null;
+
+            var exception = Record.Exception(() => SafetyRunner.Run<object?, SafetyModel>(new SafetyModel(), code, async, options));
+
+            Assert.False(exception is not null && exception.GetType() == observed, $"Still the raw {observed.Name}: {exception?.Message}");
+            SafetyAssert.Whitelisted(() =>
+            {
+                if (exception is not null)
+                    throw exception;
+            });
+        }
+
+        [Theory]
         [Trait("Category", "SafetyGuarantee")]
         [InlineData(false)]
         [InlineData(true)]
-        public void Guarantee_G9_SelfAssignOfLiteral_IsNoOp(bool async) =>
-            Assert.Equal(1m, SafetyRunner.Run<decimal, SafetyModel>(new SafetyModel(), "return 1 += 2", async));
-
-        [Theory]
-        [Trait("Category", "SafetyFinding")]
-        [MemberData(nameof(CompileTimeRawExceptions))]
-        public void Finding_G17_CompileTimeRawExceptions(string code, Type exceptionType, bool mutable, bool async)
+        public void Guarantee_G17_InvalidRegex_IsSimpraException(bool async)
         {
-            // SAFE BEHAVIOUR: a type error is reported as SimpraException at compile time, never as a raw
-            // InvalidOperationException/ArgumentException from the Expression factories.
-            var options = mutable ? s_mutable : null;
-
-            Assert.Throws(exceptionType, () => SafetyRunner.Compile<object?, SafetyModel>(code, async, options));
-        }
-
-        [Theory]
-        [Trait("Category", "SafetyFinding")]
-        [MemberData(nameof(RunTimeRawExceptions))]
-        public void Finding_G17_RunTimeRawExceptions(string code, Type exceptionType, bool mutable, bool async)
-        {
-            // SAFE BEHAVIOUR: the program fails with SimpraException (or a documented whitelisted error), or yields a
-            // missing value; never ArgumentOutOfRangeException, InvalidOperationException, ArgumentNullException or
-            // NullReferenceException from the runtime.
-            var options = mutable ? s_mutable : null;
-
-            SafetyRunner.Compile<object?, SafetyModel>(code, async, options);
-            Assert.Throws(exceptionType, () => SafetyRunner.Run<object?, SafetyModel>(new SafetyModel(), code, async, options));
-        }
-
-        [Theory]
-        [Trait("Category", "SafetyFinding")]
-        [InlineData(false)]
-        [InlineData(true)]
-        public void Finding_G17_InvalidRegex_ThrowsRegexParseException(bool async)
-        {
-            // SAFE BEHAVIOUR: an invalid pattern is a SimpraException (or false), not RegexParseException.
+            // An invalid pattern is a SimpraException. Fixed finding F21: it was RegexParseException at run time.
+            // Lean: Host.fnConforms (regex errors).
             const string code = "return 'abc' matches '['";
 
-            SafetyRunner.Compile<bool, SafetyModel>(code, async);
-            Assert.Throws<RegexParseException>(() => SafetyRunner.Run<bool, SafetyModel>(new SafetyModel(), code, async));
+            var exception = Record.Exception(() => SafetyRunner.Run<bool, SafetyModel>(new SafetyModel(), code, async));
+
+            Assert.IsNotType<RegexParseException>(exception);
+            if (exception is not null)
+                Assert.IsType<SimpraException>(exception);
         }
 
         [Theory]
-        [Trait("Category", "SafetyFinding")]
+        [Trait("Category", "SafetyGuarantee")]
         [MemberData(nameof(ConversionFailures))]
-        public void Finding_G18_ConversionFailure_ThrowsFormatException(string code, bool async)
+        public void Guarantee_G18_ConversionFailure_IsMissing(string code, bool async)
         {
-            // SAFE BEHAVIOUR: an unparsable string converts to a missing value or a SimpraException, not FormatException.
-            SafetyRunner.Compile<object?, SafetyModel>(code, async);
-            Assert.Throws<FormatException>(() => SafetyRunner.Run<object?, SafetyModel>(new SafetyModel(), code, async));
+            // An unparsable string converts to a missing value. Fixed finding F19: it was FormatException at run time.
+            // Lean: G18_number, G18_date.
+            var exception = Record.Exception(() => SafetyRunner.Run<object?, SafetyModel>(new SafetyModel(), code, async));
+
+            Assert.IsNotType<FormatException>(exception);
+            if (exception is not null)
+                Assert.IsType<SimpraException>(exception);
         }
 
-        // SAFE BEHAVIOUR: `[]` is an empty list (sum 0, any in false, all in true), or a SimpraException.
         [Theory]
-        [Trait("Category", "SafetyFinding")]
+        [Trait("Category", "SafetyGuarantee")]
         [MemberData(nameof(EmptyListLiterals))]
-        public void Finding_G19_EmptyListLiteral_ThrowsInvalidOperationException(string code, bool async) =>
-            Assert.Throws<InvalidOperationException>(() => SafetyRunner.Compile<object?, SafetyModel>(code, async));
+        public void Guarantee_G19_EmptyListLiteral_IsSimpraException(string code, object expected, bool async)
+        {
+            // `[]` is an empty list (sum 0, any in false, all in true), or a SimpraException. It is still rejected at compile
+            // time, now as a SimpraException (fixed finding F20: it was InvalidOperationException).
+            // Lean: G19_sum docstring; `.list []` rejected in Static.lean.
+            // The result type is taken from the expected value: Run<object?> would return SimpraNumber/SimpraBool.
+            object? result = null;
+
+            var exception = Record.Exception(() => result = expected is bool
+                ? SafetyRunner.Run<bool, SafetyModel>(new SafetyModel(), code, async)
+                : SafetyRunner.Run<decimal, SafetyModel>(new SafetyModel(), code, async));
+
+            if (exception is not null)
+                Assert.IsType<SimpraException>(exception);
+            else
+                Assert.Equal(expected, result);
+        }
 
         [Theory]
-        [Trait("Category", "SafetyFinding")]
-        [MemberData(nameof(EmptyBlocks))]
-        public void Finding_G17_EmptyBlock_AsyncOnlyArgumentOutOfRange(string code, bool async)
+        [Trait("Category", "SafetyGuarantee")]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Guarantee_G15_G18_RunTimeFixes_ExactResults(bool async)
         {
-            // SAFE BEHAVIOUR: an empty block compiles on both paths (as it does synchronously) and the program returns 1.
-            if (async)
-                Assert.Throws<ArgumentOutOfRangeException>(() => SafetyRunner.Compile<decimal, SafetyModel>(code, true));
-            else
-                Assert.Equal(1m, SafetyRunner.Run<decimal, SafetyModel>(new SafetyModel(), code, false));
+            // The exact result of each run-time fix (findings F15–F19), beyond "no raw exception".
+            var model = new SafetyModel();
+
+            Assert.Equal("bc", SafetyRunner.Run<string, SafetyModel>(model, "return substring('abc', 2, 2147483647)", async));
+            Assert.Equal(0m, SafetyRunner.Run<decimal, SafetyModel>(model, "return length('a' * -1)", async));
+            Assert.False(SafetyRunner.Run<bool, SafetyModel>(model, "return number('abc') has value", async));
+            Assert.False(SafetyRunner.Run<bool, SafetyModel>(model, "return date('x') has value", async));
+            Assert.False(SafetyRunner.Run<bool, SafetyModel>(model, "return D[NullStr] has value", async));
+            Assert.Throws<OverflowException>(() => SafetyRunner.Run<object?, SafetyModel>(model, "return date('9999-01-01') + date('9999-01-01')", async));
+            Assert.Throws<OverflowException>(() => SafetyRunner.Run<object?, SafetyModel>(model, "return number('12345678901234567890123456789012')", async));
+            Assert.Contains("between 0 and 28", Assert.Throws<SimpraException>(() => SafetyRunner.Run<decimal, SafetyModel>(model, "return round(1.5, 100)", async)).Message, StringComparison.Ordinal);
+            Assert.Contains("outside the list", Assert.Throws<SimpraException>(() => SafetyRunner.Run<decimal, SafetyModel>(model, "let a = [10, 20]\r\na[5] = 1\r\nreturn 1", async)).Message, StringComparison.Ordinal);
+        }
+
+        [Theory]
+        [Trait("Category", "SafetyGuarantee")]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Guarantee_G16_WriteThroughMissingObject_HasPosition(bool async)
+        {
+            // Fixed finding F16: `NullChild.Name = 'x'` threw NullReferenceException. Now a SimpraException at the assignment.
+            var error = Assert.Throws<SimpraException>(() => SafetyRunner.Run<decimal, SafetyModel>(new SafetyModel(), "let x = 1\r\nNullChild.Name = 'x'\r\nreturn 1", async, s_mutable));
+
+            Assert.Equal(2, error.Line);
+            Assert.Contains("'Name'", error.Message, StringComparison.Ordinal);
+        }
+
+        [Theory]
+        [Trait("Category", "SafetyGuarantee")]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Guarantee_G17_CompileTimeError_HasPosition(bool async)
+        {
+            // The wrapped compile-time error points at the offending expression (fixed finding F22).
+            var error = Assert.Throws<SimpraException>(() => SafetyRunner.Compile<decimal, SafetyModel>("let x = 1\r\nreturn not 5", async));
+
+            Assert.Equal(2, error.Line);
+            Assert.IsType<InvalidOperationException>(error.InnerException);
+        }
+
+        [Theory]
+        [Trait("Category", "SafetyGuarantee")]
+        [MemberData(nameof(EmptyBlocks))]
+        public void Guarantee_H4_EmptyBlock_ReturnsOneOnBothPaths(string code, bool async)
+        {
+            // An empty block compiles on both paths and the program returns 1. Fixed finding F14: async failed to compile
+            // with ArgumentOutOfRangeException (Async/Expressions/Optimizer.cs), so the two paths disagreed.
+            // Outside the Lean model (H4); corpus `if_empty_blocks.simpra`.
+            Assert.Equal(1m, SafetyRunner.Run<decimal, SafetyModel>(new SafetyModel(), code, async));
         }
     }
 }

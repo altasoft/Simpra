@@ -72,9 +72,16 @@ namespace AltaSoft.Simpra.Tests.Safety
                     break;
 
                 case "reject":
-                    Assert.NotNull(compileError);
-                    Assert.Equal(exception, compileError.GetType().Name);
-                    Assert.Equal(exception, runError.GetType().Name);
+                    // An Expression factory rejection, reported as a SimpraException that wraps it (findings F20, F22–F25).
+                    Assert.IsType<SimpraException>(compileError);
+                    Assert.Equal(exception, compileError.InnerException?.GetType().Name);
+                    Assert.IsType<SimpraException>(runError);
+                    break;
+
+                case "script":
+                    // A run-time SimpraException from a built-in (findings F15–F21).
+                    Assert.Null(compileError);
+                    Assert.IsType<SimpraException>(runError);
                     break;
 
                 case "divByZero":
