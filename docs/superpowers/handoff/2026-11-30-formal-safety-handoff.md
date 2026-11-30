@@ -53,9 +53,9 @@ New public API: `SimpraCompilerOptions.MaxNestingDepth`, `RegexTimeout`, `MaxVal
    missing `end` of a `when` is still added silently (grammar unchanged: an optional `end` would
    make scripts ambiguous). Inside an `if` block that repair is impossible and the script is now
    rejected (before, it parsed as empty and returned null).
-   **New, not yet raised as a finding:** the lexer sends unknown characters to the hidden channel
-   (`ERROR: . -> channel(HIDDEN)`), so `return 1;` and `return 1 @` return 1 (verified). Rejecting
-   them could break scripts that end lines with `;`; ask the user. Noted in GUARANTEES.md (G9).
+   The lexer sends unknown characters to the hidden channel (`ERROR: . -> channel(HIDDEN)`), so
+   `return 1;` and `return 1 @` return 1. **Kept** (user, 2026-11-30): rejecting them could break
+   scripts that end lines with `;`. Recorded in GUARANTEES.md (G9) and CHANGELOG.md.
 2. ~~F28~~ **accepted** (user, 2026-11-30): nested `if` with conditions like `a > 1 and b` still
    parses in cubic time (120 levels 2.4 s), but no real rule nests that deep. Grammar kept; the red
    test became `Guarantee_F28_NestedIfWithCompoundConditions_RealisticDepth_ParsesFast` (30 levels).
