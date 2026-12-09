@@ -1,0 +1,3 @@
+let s = 'a'
+s = s + 'b'
+return s

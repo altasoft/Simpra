@@ -1,0 +1,2 @@
+let a = [1]
+return length(a / a)

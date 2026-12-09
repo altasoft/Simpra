@@ -87,7 +87,7 @@ internal struct SimpraNumber : ISimpraType<decimal>
     public static SimpraNumber operator *(SimpraNumber a, SimpraNumber b) => new(a.Value * b.Value);
     public static SimpraNumber operator /(SimpraNumber a, SimpraNumber b) => new(a.Value / b.Value);
 
-    public static SimpraList<SimpraNumber, decimal> operator +(SimpraNumber a, SimpraList<SimpraNumber, decimal> b) => new(b.Value.Concat([a]));
+    public static SimpraList<SimpraNumber, decimal> operator +(SimpraNumber a, SimpraList<SimpraNumber, decimal> b) => SimpraList<SimpraNumber, decimal>.Prepend(a, b);
 
     public static bool operator ==(SimpraNumber a, SimpraNumber b) => a.Value == b.Value;
     public static bool operator !=(SimpraNumber a, SimpraNumber b) => !(a == b);

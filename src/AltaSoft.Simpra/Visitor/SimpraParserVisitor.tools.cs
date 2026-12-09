@@ -195,6 +195,8 @@ internal partial class SimpraParserVisitor<TResult, TModel>
         }).ToArray();
         Expression instance = _rootParameter;
 
+        // Public methods of the model are callable, then those of the external functions object. FindBestMatch never
+        // returns System.Object's members or property accessors (findings F7, F13).
         var method = FindBestMatch(typeof(TModel), methodName, paramTypes, out var matchWithToken);
         if (method is null && _externalFunctionsParameter is not null)
         {
@@ -204,6 +206,9 @@ internal partial class SimpraParserVisitor<TResult, TModel>
 
         if (method is null)
             throw new SimpraException(context, $"Function '{methodName}({string.Join(',', paramTypes.Select(x => x.Name))})' not found");
+
+        // Task<T>/ValueTask<T> results are unwrapped, so their type argument is checked as well (generic arguments).
+        EnsureNotReflection(method.ReturnType, methodName, context);
 
         var methodParameters = method.GetParameters();
         var convertedArguments = new Expression[paramTypes.Length + (matchWithToken ? 1 : 0)];
@@ -249,7 +254,13 @@ internal partial class SimpraParserVisitor<TResult, TModel>
             methods = targetType.GetMethods(bindingFlags);
         }
 
-        methods = methods.Where(m => m.Name == methodName || m.Name == asyncMethodName);
+        // Never callable from a script (findings F7, F13): System.Object's members (GetType, ToString, Equals,
+        // GetHashCode, which reach reflection and object identity) and compiler-generated methods such as property
+        // accessors (get_Amount/set_Amount, which bypass the mutability check) and operators.
+        methods = methods.Where(m => (m.Name == methodName || m.Name == asyncMethodName)
+                                     && m.DeclaringType != typeof(object)
+                                     && m.GetBaseDefinition().DeclaringType != typeof(object)
+                                     && !m.IsSpecialName);
 
         // Track the best match and its score
         MethodInfo? bestMatch = null;
@@ -342,6 +353,33 @@ internal partial class SimpraParserVisitor<TResult, TModel>
 
             return false;
         }
+    }
+
+    /// <summary>
+    /// Rejects a model or host member whose type would give a script reflection (finding F8: a
+    /// <see cref="System.Type"/> property made <c>T.Assembly.Location</c> readable): <see cref="MemberInfo"/> (and
+    /// so <see cref="System.Type"/>), <see cref="Assembly"/>, <see cref="Module"/>, delegates, anything in
+    /// <c>System.Reflection</c>, and arrays, nullables and generics of those.
+    /// </summary>
+    private static void EnsureNotReflection(Type type, string name, ParserRuleContext context)
+    {
+        if (IsReflectionType(type))
+            throw new SimpraException(context, $"'{name}' has type '{type.Name}', which a script cannot use (reflection)");
+    }
+
+    private static bool IsReflectionType(Type type)
+    {
+        if (type.IsArray)
+            return IsReflectionType(type.GetElementType()!);
+
+        if (type.IsGenericType && type.GetGenericArguments().Any(IsReflectionType))
+            return true;
+
+        return typeof(MemberInfo).IsAssignableFrom(type)
+               || typeof(Assembly).IsAssignableFrom(type)
+               || typeof(Module).IsAssignableFrom(type)
+               || typeof(Delegate).IsAssignableFrom(type)
+               || type.Namespace is not null && (type.Namespace == "System.Reflection" || type.Namespace.StartsWith("System.Reflection.", StringComparison.Ordinal));
     }
 
     private MemberExpression? GetModelProperty(string name) => GetPropertyOrConstant(typeof(TModel), _rootParameter, name);
@@ -574,6 +612,28 @@ internal partial class SimpraParserVisitor<TResult, TModel>
         var propertyInfo = typeof(StringComparisonContext).GetProperty(nameof(StringComparisonContext.IsCaseSensitive), BindingFlags.Static | BindingFlags.Public)!;
 
         return Expression.Assign(Expression.Property(null, propertyInfo), Expression.Constant(isCaseSensitive, typeof(bool)));
+    }
+
+    /// <summary>
+    /// Wraps the program so that the caller's run context is restored when it ends, normally or with an exception:
+    /// the case sensitivity and the value size limit (<see cref="ValueSizeLimit"/>), which the program sets at its start.
+    /// Both are <see cref="System.Threading.AsyncLocal{T}"/> values, so a program run from a host callback (a nested
+    /// run) would otherwise leave its own settings behind and change the outer program's later operations.
+    /// </summary>
+    private BlockExpression RestoringCaseSensitivity(Expression program)
+    {
+        var caseProperty = Expression.Property(null, typeof(StringComparisonContext).GetProperty(nameof(StringComparisonContext.IsCaseSensitive), BindingFlags.Static | BindingFlags.Public)!);
+        var sizeProperty = Expression.Property(null, typeof(ValueSizeLimit).GetProperty(nameof(ValueSizeLimit.Max), BindingFlags.Static | BindingFlags.Public)!);
+        var savedCase = Expression.Variable(typeof(bool), "savedCaseSensitivity");
+        var savedSize = Expression.Variable(typeof(int), "savedMaxValueSize");
+
+        return Expression.Block(
+            [savedCase, savedSize],
+            Expression.Assign(savedCase, caseProperty),
+            Expression.Assign(savedSize, sizeProperty),
+            Expression.TryFinally(
+                Expression.Block(Expression.Assign(sizeProperty, Expression.Constant(_compilerOptions.MaxValueSize)), program),
+                Expression.Block(Expression.Assign(caseProperty, savedCase), Expression.Assign(sizeProperty, savedSize))));
     }
 
     private static IdentifierAccessType GetIdentifierAccessType(RuleContext context)

@@ -96,8 +96,8 @@ internal sealed class Optimizer : ExpressionVisitor
             expressions[^2] = assign1.Update(assign2.Left, assign1.Conversion, assign1.Right);
             expressions.RemoveAt(expressions.Count - 1);
         }
-        // Remove redundant void at the end
-        if (expressions[^1] is DefaultExpression def && def.Type == typeof(void))
+        // Remove redundant void at the end (an empty block, e.g. `if c then else end`, has no expressions at all)
+        if (expressions is [.., DefaultExpression def] && def.Type == typeof(void))
         {
             expressions.RemoveAt(expressions.Count - 1);
         }
@@ -145,6 +145,10 @@ internal sealed class Optimizer : ExpressionVisitor
 
     public override Expression? Visit(Expression? node)
     {
+        // The rewriters recurse once per level of the expression tree; a long `and`/`or` chain overflowed the stack
+        // here on the async path (finding F1). This throws a catchable exception first (reported as SimpraException).
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+
         var result = base.Visit(node);
         while (result is { CanReduce: true })
         {

@@ -56,9 +56,26 @@ internal struct SimpraDate : ISimpraType<DateTime>
     public static implicit operator SimpraDate(DateOnly? value) => new(value);
     public static implicit operator SimpraDate(TimeOnly? value) => new(value);
 
-    public static SimpraDate operator +(SimpraDate a, SimpraDate b) => new(a.Value.AddTicks(b.Value.Ticks));
-    public static SimpraDate operator -(SimpraDate a, SimpraDate b) => new(a.Value.AddTicks(-b.Value.Ticks));
-    public static SimpraList<SimpraDate, DateTime> operator +(SimpraDate a, SimpraList<SimpraDate, DateTime> b) => new(b.Value.Concat([a]));
+    public static SimpraDate operator +(SimpraDate a, SimpraDate b) => new(AddTicks(a.Value, b.Value.Ticks));
+    public static SimpraDate operator -(SimpraDate a, SimpraDate b) => new(AddTicks(a.Value, -b.Value.Ticks));
+
+    /// <summary>
+    /// <see cref="DateTime.AddTicks"/> that reports a result outside the <see cref="DateTime"/> range as an
+    /// <see cref="OverflowException"/>, like a <see cref="decimal"/> overflow (finding F18: it was
+    /// ArgumentOutOfRangeException).
+    /// </summary>
+    private static DateTime AddTicks(DateTime value, long ticks)
+    {
+        try
+        {
+            return value.AddTicks(ticks);
+        }
+        catch (ArgumentOutOfRangeException e)
+        {
+            throw new OverflowException("The date is outside the range 0001-01-01 to 9999-12-31", e);
+        }
+    }
+    public static SimpraList<SimpraDate, DateTime> operator +(SimpraDate a, SimpraList<SimpraDate, DateTime> b) => SimpraList<SimpraDate, DateTime>.Prepend(a, b);
 
     public static bool operator ==(SimpraDate a, SimpraDate b) => a.Value == b.Value;
     public static bool operator !=(SimpraDate a, SimpraDate b) => !(a == b);

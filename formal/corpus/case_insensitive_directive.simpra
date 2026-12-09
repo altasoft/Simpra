@@ -1,0 +1,2 @@
+$case_sensitive off
+return 'abc' is 'ABC'

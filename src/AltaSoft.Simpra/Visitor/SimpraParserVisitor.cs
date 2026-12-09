@@ -3,8 +3,10 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Linq.Expressions;
+using System.Runtime.CompilerServices;
 using AltaSoft.DomainPrimitives;
 using AltaSoft.Simpra.Types;
+using Antlr4.Runtime;
 using Antlr4.Runtime.Tree;
 
 namespace AltaSoft.Simpra.Visitor;
@@ -40,6 +42,37 @@ internal partial class SimpraParserVisitor<TResult, TModel>
         _endLabel = Expression.Label(typeof(TResult), "end_label");
     }
 
+    /// <summary>
+    /// Visits a node after checking the remaining stack: the visitor recurses once per level of the parse tree, and a
+    /// long chain (<c>1 + 1 + … + 1</c>) is as deep as it is long. <see cref="RuntimeHelpers.EnsureSufficientExecutionStack"/>
+    /// throws a catchable <see cref="InsufficientExecutionStackException"/> before the stack overflows.
+    /// It also records the node being visited (<see cref="CurrentContext"/>), so that an error the visitor does not
+    /// report itself can be given a position. The record is not restored when an exception passes through, so it
+    /// then names the innermost node that was being visited.
+    /// </summary>
+    /// <remarks>
+    /// Deliberately no try/catch here: it would enlarge every recursive frame and shorten the longest chain that
+    /// fits on the stack. <see cref="Simpra"/> catches once, at the top.
+    /// </remarks>
+    public override Expression Visit(IParseTree tree)
+    {
+        RuntimeHelpers.EnsureSufficientExecutionStack();
+
+        var outer = CurrentContext;
+        if (tree is ParserRuleContext context)
+            CurrentContext = context;
+
+        var result = base.Visit(tree);
+        CurrentContext = outer;
+        return result;
+    }
+
+    /// <summary>
+    /// The innermost parse-tree node being visited, or, after an exception, the node that was being visited when it
+    /// was thrown.
+    /// </summary>
+    public ParserRuleContext? CurrentContext { get; private set; }
+
     /// <inheritdoc />
     public Expression VisitProgram(SimpraParser.ProgramContext context)
     {
@@ -52,7 +85,7 @@ internal partial class SimpraParserVisitor<TResult, TModel>
 
         if (context.Expr is not null) // Single expression
         {
-            return Expression.Block(exprCaseSensitivity, ConvertToType(Visit(context.Expr), typeof(TResult), context));
+            return RestoringCaseSensitivity(Expression.Block(exprCaseSensitivity, ConvertToType(Visit(context.Expr), typeof(TResult), context)));
         }
 
         // Block of statements
@@ -62,7 +95,7 @@ internal partial class SimpraParserVisitor<TResult, TModel>
 
         var variables = _variables.Values.Select(v => v.Variable).ToList();
 
-        return Expression.Block(variables, exprCaseSensitivity, expression, exprEndLabel);
+        return RestoringCaseSensitivity(Expression.Block(variables, exprCaseSensitivity, expression, exprEndLabel));
     }
 
     /// <inheritdoc />
@@ -130,8 +163,9 @@ internal partial class SimpraParserVisitor<TResult, TModel>
         var expr = Visit(context.Expression);
         var rigOperatorText = context.RightOperator.Text;
         var right = Visit(context.Right);
+        var isOr = context.OR() is not null;
 
-        return HandleChainedComparison(left, leftOperatorText, expr, rigOperatorText, right);
+        return HandleChainedComparison(left, leftOperatorText, expr, rigOperatorText, right, isOr);
     }
 
     /// <inheritdoc />
@@ -210,6 +244,10 @@ internal partial class SimpraParserVisitor<TResult, TModel>
         }
 
         var accessType = GetIdentifierAccessType(context);
+
+        var propertyType = exprBaseObject.Type.GetProperty(propertyName)?.PropertyType;
+        if (propertyType is not null)
+            EnsureNotReflection(propertyType, propertyName, context);
 
         // If instance is not a reference type or Nullable<T>, wrap in null check
         if (accessType == IdentifierAccessType.Write || exprBaseObject.Type.IsValueType && Nullable.GetUnderlyingType(exprBaseObject.Type) is null)
@@ -416,8 +454,23 @@ internal partial class SimpraParserVisitor<TResult, TModel>
         var left = Visit(context.Left);
         var right = Visit(context.Right);
 
+        if (context.Left is SimpraParser.ObjectRefContext objectRef && left.Type.IsSimpraList() && !IsLocalVariable(objectRef.objectref()))
+            throw new SimpraException(context, ModelListWriteMessage(context.Left.GetText()));
+
         return HandleCompoundAssignment(left, right, context);
     }
+
+    /// <summary>
+    /// A local variable holds its own list. Any other list (a model or host property, a member chain, a function result)
+    /// is read as a copy, so `+=`, `-=` or an element write on it would change only the copy and be lost
+    /// (finding F10). Such writes are rejected at compile time.
+    /// </summary>
+    private bool IsLocalVariable(SimpraParser.ObjectrefContext target) =>
+        target is SimpraParser.IdentifierContext identifier && GetVariable(identifier.Identifier.Text) is not null;
+
+    private static string ModelListWriteMessage(string target) =>
+        $"'{target}' is a list of the model (or of a host object); a script reads it as a copy, so changing it in place would be lost. " +
+        $"Assign the whole list instead (e.g. '{target} = {target} + x', with mutable state), or copy it into a local variable";
 
     /// <inheritdoc />
     public Expression VisitExtraIfExpr(SimpraParser.ExtraIfExprContext context)
@@ -462,6 +515,10 @@ internal partial class SimpraParserVisitor<TResult, TModel>
 
     public Expression VisitAssignment(SimpraParser.AssignmentContext context)
     {
+        // An element write on a list that is not a local variable changes a copy (finding F10).
+        if (context.Left is SimpraParser.IndexAccessContext indexAccess && !IsLocalVariable(indexAccess.Object) && Visit(indexAccess.Object).Type.IsSimpraList())
+            throw new SimpraException(context, ModelListWriteMessage(indexAccess.Object.GetText()));
+
         var left = Visit(context.Left);
         var right = Visit(context.Right);
 
@@ -506,6 +563,13 @@ internal partial class SimpraParserVisitor<TResult, TModel>
                 var isMutable = value == "on";
                 if (isMutable && !_compilerOptions.CanEnableMutable)
                     throw new SimpraException(context, "Cannot enable mutable state in this context");
+
+                // `$mutable` takes effect while the program is compiled, in text order. Inside an `if` branch it would
+                // also enable writes when the branch never runs, so `$mutable on` is allowed only at the top level,
+                // where text order is execution order. (`$mutable off` in a branch only makes later writes fail to compile.)
+                if (isMutable && context.Parent?.Parent is not SimpraParser.ProgramContext)
+                    throw new SimpraException(context, "The '$mutable on' directive is allowed only at the top level of a script, not inside a block");
+
                 _compilerOptions.IsMutable = isMutable;
                 break;
         }
@@ -538,6 +602,8 @@ internal partial class SimpraParserVisitor<TResult, TModel>
                 throw new SimpraException(context, $"Identifier '{name}' not found. Neither property of a model nor local variable");
             }
         }
+
+        EnsureNotReflection(exprProperty.Type, name, context);
 
         return GetIdentifierAccessType(context) switch
         {
@@ -585,16 +651,24 @@ internal partial class SimpraParserVisitor<TResult, TModel>
         var keyExpr = index.Type != keyType ? Expression.Convert(index, keyType) : index;
         var valueVar = Expression.Variable(valueType, "dictValue");
         var dictVar = Expression.Variable(objectType, "dictRef");
+        var keyVar = Expression.Variable(keyType, "dictKey");
         var assignDict = Expression.Assign(dictVar, left);
 
-        var tryGetValueCall = Expression.Call(dictVar, tryGetValueMethod, keyExpr, valueVar);
+        var tryGetValueCall = Expression.Call(dictVar, tryGetValueMethod, keyVar, valueVar);
         var notNull = Expression.NotEqual(dictVar, Expression.Constant(null, objectType));
+
+        // A missing key (`D[NullStr]`) reads as a missing value, like an absent key. TryGetValue threw
+        // ArgumentNullException (finding F17). The key is evaluated once, and only when the dictionary is present.
+        Expression lookup = keyType.IsValueType && Nullable.GetUnderlyingType(keyType) is null
+            ? tryGetValueCall
+            : Expression.AndAlso(Expression.NotEqual(keyVar, Expression.Constant(null, keyType)), tryGetValueCall);
+        var keyThenLookup = Expression.Block(Expression.Assign(keyVar, keyExpr), lookup);
 
         var defaultValue = Expression.Default(valueType);
         var block = Expression.Block(
-            [dictVar, valueVar],
+            [dictVar, valueVar, keyVar],
             assignDict,
-            Expression.Condition(Expression.AndAlso(notNull, tryGetValueCall), valueVar, defaultValue)
+            Expression.Condition(Expression.AndAlso(notNull, keyThenLookup), valueVar, defaultValue)
         );
 
         return ConvertToSimpraType(block, false, context);

@@ -567,19 +567,20 @@ public class OperatorTests
     }
 
     [Theory]
-    [InlineData(150, true)]
+    [InlineData(50, true)]
+    [InlineData(100, false)]
+    [InlineData(150, false)]
     [InlineData(1000, false)]
-    [InlineData(50, false)]
-    public void ChainedComparison_WithOrKeyword_StillCombinesBothSidesWithAnd(int amount, bool expected)
+    [InlineData(2000, true)]
+    public void ChainedComparison_WithOrKeyword_CombinesBothSidesWithOr(int amount, bool expected)
     {
-        // The grammar accepts 'and'/'or' between the two comparison halves of a chained comparison,
-        // but the visitor (HandleChainedComparison) always combines them with AndAlso regardless of
-        // which keyword was written. This test documents that actual (surprising) behavior.
+        // `x < a or > b` means `x < a or x > b` (outside the range a..b). Until finding F27 was fixed, the visitor
+        // ignored the keyword and always combined the two halves with AndAlso, so this script was false for every amount.
         var simpra = new Simpra();
         var model = GetTestModel();
         model.Transfer!.Amount = amount;
 
-        var result = simpra.Execute<bool, TestModel, TestFunctions>(model, new TestFunctions(), "return Transfer.Amount > 100 or < 1000");
+        var result = simpra.Execute<bool, TestModel, TestFunctions>(model, new TestFunctions(), "return Transfer.Amount < 100 or > 1000");
         Assert.Equal(expected, result);
     }
 
@@ -667,13 +668,14 @@ public class OperatorTests
     }
 
     [Fact]
-    public void ListOperator_Divide_ShouldThrowInvalidOperationException()
+    public void ListOperator_Divide_ShouldThrowSimpraException()
     {
+        // Lists cannot be divided; it is reported when the division runs (finding F18: it was InvalidOperationException).
         var simpra = new Simpra();
         var model = GetTestModel();
 
         var f = () => simpra.Execute<string[], TestModel, TestFunctions>(model, new TestFunctions(), "return ['USD', 'EUR'] / ['EUR']");
-        Assert.Throws<InvalidOperationException>(() => f());
+        Assert.Throws<SimpraException>(() => f());
     }
 
     [Fact]

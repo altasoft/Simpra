@@ -30,6 +30,10 @@ internal sealed class StateMachineChecker : ExpressionVisitor, IAsyncExpressionV
 
     public override Expression? Visit(Expression? node)
     {
+        // The rewriters recurse once per level of the expression tree; a long `and`/`or` chain overflowed the stack
+        // here on the async path (finding F1). This throws a catchable exception first (reported as SimpraException).
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+
         if (RequiresStateMachine)
         {
             // If we already know that we need a state machine, no need to look deeper

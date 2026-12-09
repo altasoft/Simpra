@@ -33,17 +33,30 @@ internal struct SimpraString : ISimpraType<string>
 
     public static implicit operator SimpraString(char? value) => new(value);
 
-    public static SimpraString operator +(SimpraString a, SimpraString b) => new(a.Value + b.Value);
+    // Every operation that makes a longer string checks SimpraCompilerOptions.MaxValueSize first (findings F2, F3).
+    public static SimpraString operator +(SimpraString a, SimpraString b)
+    {
+        ValueSizeLimit.Check((long)(a.Value?.Length ?? 0) + (b.Value?.Length ?? 0), "string");
+        return new(a.Value + b.Value);
+    }
+    // A negative count repeats zero times, giving the empty string (finding F18: Enumerable.Repeat threw
+    // ArgumentOutOfRangeException).
     public static SimpraString operator *(SimpraString a, SimpraNumber b) => a.HasValue && b.HasValue
-        ? new SimpraString(string.Concat(Enumerable.Repeat(a.Value, (int)b.Value)))
+        ? Repeat(a.Value, Math.Max(0, (int)b.Value))
         : a;
+
+    private static SimpraString Repeat(string value, int count)
+    {
+        ValueSizeLimit.Check(value.Length * (long)count, "string");
+        return new SimpraString(string.Concat(Enumerable.Repeat(value, count)));
+    }
     public static SimpraList<SimpraString, string> operator /(SimpraString a, SimpraString b) => a.HasValue && b.HasValue
         ? new SimpraList<SimpraString, string>(a.Value.Split(b.Value).Select(x => new SimpraString(x)))
         : new SimpraList<SimpraString, string>(null);
 
-    public static SimpraString operator +(SimpraString a, SimpraBool b) => new(a.Value + b.Value.ToString(CultureInfo.InvariantCulture));
-    public static SimpraString operator +(SimpraString a, SimpraNumber b) => new(a.Value + b.Value.ToString(CultureInfo.InvariantCulture));
-    public static SimpraList<SimpraString, string> operator +(SimpraString a, SimpraList<SimpraString, string> b) => new(b.Value.Concat([a]));
+    public static SimpraString operator +(SimpraString a, SimpraBool b) => a + new SimpraString(b.Value.ToString(CultureInfo.InvariantCulture));
+    public static SimpraString operator +(SimpraString a, SimpraNumber b) => a + new SimpraString(b.Value.ToString(CultureInfo.InvariantCulture));
+    public static SimpraList<SimpraString, string> operator +(SimpraString a, SimpraList<SimpraString, string> b) => SimpraList<SimpraString, string>.Prepend(a, b);
 
     public static bool operator ==(SimpraString a, SimpraString b) => a.Value.Equals(b.Value, StringComparisonContext.GetStringComparison());
     public static bool operator !=(SimpraString a, SimpraString b) => !(a == b);
@@ -60,7 +73,12 @@ internal struct SimpraString : ISimpraType<string>
     public readonly SimpraString Min(SimpraString b) => new(string.Compare(Value, b.Value, StringComparisonContext.GetStringComparison()) < 0 ? Value : b.Value);
     public readonly SimpraString Max(SimpraString b) => new(string.Compare(Value, b.Value, StringComparisonContext.GetStringComparison()) > 0 ? Value : b.Value);
 
-    public SimpraString AddAndAssign(SimpraString value) { SetValue(Value + value.Value); return this; }
+    public SimpraString AddAndAssign(SimpraString value)
+    {
+        ValueSizeLimit.Check((Value?.Length ?? 0) + (long)(value.Value?.Length ?? 0), "string");
+        SetValue(Value + value.Value);
+        return this;
+    }
     //public SimpraString SubtractAndAssign(SimpraString value) { SetValue(Value - value.Value); return this; }
 
     public static SimpraString Substring(SimpraString value, SimpraNumber index, SimpraNumber count)
@@ -68,8 +86,10 @@ internal struct SimpraString : ISimpraType<string>
         if (!value.HasValue)
             return value;
 
-        var startIndex = (int)index.Value - 1; // convert 1-based to 0-based index
-        var length = (int)count.Value;
+        // 64-bit arithmetic: `startIndex + length` overflowed int for a large count (finding F17:
+        // substring('abc', 2, 2147483647) threw ArgumentOutOfRangeException instead of giving 'bc').
+        long startIndex = (int)index.Value - 1L; // convert 1-based to 0-based index
+        long length = (int)count.Value;
 
         if (startIndex < 0)
             startIndex = 0;
@@ -84,12 +104,12 @@ internal struct SimpraString : ISimpraType<string>
         {
             length = value.Value.Length - startIndex;
         }
-        return new SimpraString(value.Value.Substring(startIndex, length));
+        return new SimpraString(value.Value.Substring((int)startIndex, (int)length));
     }
 
     public static SimpraString Substring(SimpraString value, SimpraNumber index) => Substring(value, index, 1);
 
-    public static SimpraBool Like(SimpraString value, SimpraString pattern)
+    public static SimpraBool Like(SimpraString value, SimpraString pattern, TimeSpan timeout)
     {
         if (!value.HasValue || !pattern.HasValue)
             return false;
@@ -100,17 +120,37 @@ internal struct SimpraString : ISimpraType<string>
                         .Replace("_", ".")   // Convert _ to .
                     + "$";
 
-        var options = StringComparisonContext.GetRegexOptions();
-        return Regex.IsMatch(value.Value, p, options);
+        return IsMatch(value.Value, p, timeout, "like");
     }
 
-    public static SimpraBool Matches(SimpraString value, SimpraString pattern)
+    public static SimpraBool Matches(SimpraString value, SimpraString pattern, TimeSpan timeout)
     {
         if (!value.HasValue || !pattern.HasValue)
             return false;
 
-        var options = StringComparisonContext.GetRegexOptions();
-        return Regex.IsMatch(value.Value, pattern.Value, options);
+        return IsMatch(value.Value, pattern.Value, timeout, "matches");
+    }
+
+    /// <summary>
+    /// <see cref="Regex.IsMatch(string, string, RegexOptions, TimeSpan)"/> with the script's case sensitivity and the
+    /// compiler's <see cref="SimpraCompilerOptions.RegexTimeout"/>. A match that runs longer (catastrophic backtracking)
+    /// stops the script with a <see cref="SimpraException"/> instead of keeping a CPU busy indefinitely.
+    /// </summary>
+    private static bool IsMatch(string input, string pattern, TimeSpan timeout, string operatorName)
+    {
+        try
+        {
+            return Regex.IsMatch(input, pattern, StringComparisonContext.GetRegexOptions(), timeout);
+        }
+        catch (RegexMatchTimeoutException e)
+        {
+            throw new SimpraException($"The '{operatorName}' comparison took longer than {timeout.TotalMilliseconds} ms (SimpraCompilerOptions.RegexTimeout)", e);
+        }
+        catch (RegexParseException e)
+        {
+            // An invalid pattern, e.g. `'abc' matches '['` (finding F21).
+            throw new SimpraException($"The '{operatorName}' pattern is not a valid regular expression: {e.Message}", e);
+        }
     }
 
     public static TEnum ToEnum<TEnum>(SimpraString value) where TEnum : struct, Enum

@@ -1,0 +1,4 @@
+# line comment
+/* block
+   comment */
+return 1 /* inline */ + 1 # trailing

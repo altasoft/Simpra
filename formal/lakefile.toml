@@ -1,0 +1,7 @@
+name = "simpra"
+version = "0.1.0"
+defaultTargets = ["Simpra"]
+
+[[lean_lib]]
+name = "Simpra"
+globs = ["Simpra", "Simpra.+"]

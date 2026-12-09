@@ -1,0 +1,50 @@
+# Checks the Lean model of Simpra (formal/): every proof, the #guard unit checks, no `sorry`,
+# and that formal/corpus/expected.json is exactly what the model produces. The C# tests compare
+# the library against expected.json, so this job is what ties that file to the model.
+
+name: Lean model and proofs
+
+on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - 'formal/**'
+      - '.github/workflows/lean.yml'
+  pull_request:
+    branches: [ "main" ]
+    paths:
+      - 'formal/**'
+      - '.github/workflows/lean.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: formal
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install elan (Lean version from formal/lean-toolchain)
+      run: |
+        curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+        echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+    - name: Build model, proofs and unit checks
+      run: |
+        set -o pipefail
+        lake build 2>&1 | tee build.log
+
+    - name: Fail on sorry
+      run: |
+        if grep -n "declaration uses 'sorry'" build.log; then
+          echo "::error::A proof uses sorry"
+          exit 1
+        fi
+
+    - name: Check corpus/expected.json against the model
+      run: lake env lean Simpra/ConformanceCheck.lean
